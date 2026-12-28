@@ -25,6 +25,9 @@ function runtimeEnvironment(project) {
 function indexProject(root) {
   const project = fs.realpathSync(root);
   if (!fs.statSync(project).isDirectory() || project === path.parse(project).root || project === fs.realpathSync(os.homedir())) throw new Error('Choose a project directory');
+  const executable = path.join(__dirname, '..', 'runtime', 'bin', process.platform === 'win32' ? 'serena.exe' : 'serena');
+  const env = runtimeEnvironment(project);
+  fs.accessSync(executable, fs.constants.X_OK);
   const directory = path.join(project, '.serena');
   const marker = path.join(directory, markerName);
   if (fs.existsSync(directory)) {
@@ -47,10 +50,9 @@ function indexProject(root) {
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
-  const executable = path.join(__dirname, '..', 'runtime', 'bin', process.platform === 'win32' ? 'serena.exe' : 'serena');
   const result = spawnSync(executable, ['project', 'index'], {
     cwd: project,
-    env: runtimeEnvironment(project),
+    env,
     stdio: 'inherit',
   });
   if (result.error) throw result.error;

@@ -89,33 +89,139 @@ test('scans a simple staged commit before requesting approval', () => {
   }
 });
 
-test('commit hook invokes the staged Gitleaks scan and denies scanner failures', { skip: process.platform === 'win32' }, () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'workflow scanner '));
+function findExecutable(name) {
+  for (const directory of (process.env.PATH || '').split(path.delimiter)) {
+    const candidate = path.join(directory, name);
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return candidate;
+    } catch {}
+  }
+  throw new Error(`Could not find ${name} on PATH`);
+}
+
+function createScannerSandbox() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'betterleaks guard '));
+  const repo = path.join(dir, 'repo');
+  fs.mkdirSync(repo);
+  const git = (args) => {
+    const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result;
+  };
+  git(['init', '-q']);
+  fs.writeFileSync(path.join(repo, 'tracked.txt'), 'STAGED_DIFF_PAYLOAD\n');
+  fs.writeFileSync(path.join(repo, '.gitattributes'), '*.bin binary\n');
+  fs.writeFileSync(path.join(repo, 'marked.bin'), Buffer.concat([
+    Buffer.from('binary staged marker\n'),
+    Buffer.from([0, 255, 10]),
+  ]));
+  git(['add', 'tracked.txt', '.gitattributes', 'marked.bin']);
+  fs.writeFileSync(path.join(repo, 'tracked.txt'), 'UNSTAGED_ONLY_PAYLOAD\n');
+
+  const scannerDir = path.join(dir, 'scanner');
+  fs.mkdirSync(scannerDir);
+  const scanner = path.join(scannerDir, 'betterleaks');
+  const log = path.join(dir, 'scanner.json');
+  fs.writeFileSync(scanner, [
+    '#!/usr/bin/env node',
+    "const fs = require('node:fs');",
+    'const chunks = [];',
+    "process.stdin.on('data', (chunk) => chunks.push(chunk));",
+    "process.stdin.on('end', () => {",
+    "  fs.writeFileSync(process.env.TEST_SCANNER_LOG, JSON.stringify({",
+    '    args: process.argv.slice(2),',
+    "    stdin: Buffer.concat(chunks).toString('base64'),",
+    '  }));',
+    "  process.exit(Number(process.env.TEST_SCANNER_STATUS || '0'));",
+    '});',
+    '',
+  ].join('\n'));
+  fs.chmodSync(scanner, 0o755);
+
+  const nodeDir = path.dirname(process.execPath);
+  const env = {
+    ...process.env,
+    PATH: [scannerDir, nodeDir, process.env.PATH || ''].filter(Boolean).join(path.delimiter),
+    TEST_SCANNER_LOG: log,
+    TEST_SCANNER_STATUS: '0',
+  };
+  const run = (cwd = repo, childEnv = env) => spawnSync(process.execPath, [guardPath, 'claude'], {
+    input: JSON.stringify({ ...eventFor('claude', 'git commit -m message'), cwd }),
+    encoding: 'utf8',
+    env: childEnv,
+  });
+  const cleanup = () => fs.rmSync(dir, { recursive: true, force: true });
+
+  return { dir, repo, log, env, run, cleanup };
+}
+
+test('commit hook scans only the staged Git diff through Betterleaks stdin', { skip: process.platform === 'win32' }, () => {
+  const sandbox = createScannerSandbox();
   try {
-    const scanner = path.join(dir, 'gitleaks');
-    const log = path.join(dir, 'args.json');
-    fs.writeFileSync(scanner, "#!/usr/bin/env node\nrequire('node:fs').writeFileSync(process.env.TEST_SCANNER_LOG, JSON.stringify(process.argv.slice(2))); process.exit(Number(process.env.TEST_SCANNER_STATUS));\n");
-    fs.chmodSync(scanner, 0o755);
-    const env = {
-      ...process.env,
-      PATH: [dir, path.dirname(process.execPath)].join(path.delimiter),
-      TEST_SCANNER_LOG: log,
-      TEST_SCANNER_STATUS: '0',
-    };
-    const event = { ...eventFor('claude', 'git commit -m message'), cwd: dir };
-    const run = (childEnv) => spawnSync(process.execPath, [guardPath, 'claude'], {
-      input: JSON.stringify(event), encoding: 'utf8', env: childEnv,
-    });
-    const passed = run(env);
+    const passed = sandbox.run();
     assert.equal(passed.status, 0, passed.stderr);
     assert.equal(JSON.parse(passed.stdout).hookSpecificOutput.permissionDecision, 'ask');
-    assert.deepEqual(JSON.parse(fs.readFileSync(log, 'utf8')), ['git', '--pre-commit', '--redact', '--staged', '--no-banner']);
-    const failed = run({ ...env, TEST_SCANNER_STATUS: '1' });
-    assert.equal(JSON.parse(failed.stdout).hookSpecificOutput.permissionDecision, 'deny');
-    const missing = run({ ...env, PATH: '' });
-    assert.equal(JSON.parse(missing.stdout).hookSpecificOutput.permissionDecision, 'deny');
+    const scan = JSON.parse(fs.readFileSync(sandbox.log, 'utf8'));
+    assert.deepEqual(scan.args, ['stdin', '--git-diff', '--redact', '--analyze=false', '--validate=false']);
+    const diff = Buffer.from(scan.stdin, 'base64').toString('utf8');
+    assert.match(diff, /STAGED_DIFF_PAYLOAD/);
+    assert.doesNotMatch(diff, /UNSTAGED_ONLY_PAYLOAD/);
+    assert.match(diff, /marked\.bin/);
+    assert.match(diff, /\+binary staged marker/);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    sandbox.cleanup();
+  }
+});
+
+test('commit hook denies Betterleaks findings and scanner errors', { skip: process.platform === 'win32' }, () => {
+  const sandbox = createScannerSandbox();
+  try {
+    for (const status of [1, 2]) {
+      fs.rmSync(sandbox.log, { force: true });
+      const result = sandbox.run(sandbox.repo, { ...sandbox.env, TEST_SCANNER_STATUS: String(status) });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(JSON.parse(result.stdout).hookSpecificOutput.permissionDecision, 'deny', `scanner status ${status}`);
+      assert.ok(fs.existsSync(sandbox.log), `scanner should run for status ${status}`);
+    }
+  } finally {
+    sandbox.cleanup();
+  }
+});
+
+test('commit hook denies when Betterleaks is missing', { skip: process.platform === 'win32' }, () => {
+  const sandbox = createScannerSandbox();
+  try {
+    const gitOnlyPath = path.join(sandbox.dir, 'git-only');
+    fs.mkdirSync(gitOnlyPath);
+    fs.symlinkSync(findExecutable('git'), path.join(gitOnlyPath, 'git'));
+    const result = sandbox.run(sandbox.repo, {
+      ...sandbox.env,
+      PATH: [gitOnlyPath, path.dirname(process.execPath)].join(path.delimiter),
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const output = JSON.parse(result.stdout);
+    assert.equal(output.hookSpecificOutput.permissionDecision, 'deny');
+    assert.match(output.hookSpecificOutput.permissionDecisionReason, /Betterleaks could not be run/);
+    assert.equal(fs.existsSync(sandbox.log), false);
+  } finally {
+    sandbox.cleanup();
+  }
+});
+
+test('commit hook denies when Git cannot read the staged diff', { skip: process.platform === 'win32' }, () => {
+  const sandbox = createScannerSandbox();
+  try {
+    const outsideRepo = path.join(sandbox.dir, 'not-a-repository');
+    fs.mkdirSync(outsideRepo);
+    const result = sandbox.run(outsideRepo);
+    assert.equal(result.status, 0, result.stderr);
+    const output = JSON.parse(result.stdout);
+    assert.equal(output.hookSpecificOutput.permissionDecision, 'deny');
+    assert.match(output.hookSpecificOutput.permissionDecisionReason, /Could not read the staged Git diff/);
+    assert.equal(fs.existsSync(sandbox.log), false);
+  } finally {
+    sandbox.cleanup();
   }
 });
 

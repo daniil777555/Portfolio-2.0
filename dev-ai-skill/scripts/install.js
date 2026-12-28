@@ -337,7 +337,7 @@ function main() {
     writePlan(plan);
     installSerena(config, uv);
     console.log('Installation complete. Review platform trust/approval settings and start a new session.');
-    console.log('Gitleaks is not installed by this installer; detected commits are blocked until a trusted compatible version is available.');
+    console.log('Betterleaks v2 is not installed by this installer; detected commits are blocked until a trusted compatible version is available.');
     console.log('Stop checks are disabled until DEV_WORKFLOW_CHECKS is explicitly configured.');
     console.log('Sign in to Figma when prompted. Initialize each project explicitly with its project-index.js script.');
   } catch (error) {

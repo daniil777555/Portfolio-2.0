@@ -127,7 +127,15 @@ for (const platform of ['copilot', 'claude', 'codex']) {
         assert.notEqual(beforeIndex.status, 0);
         assert.match(beforeIndex.stderr, /indexing command first/);
         const clientEnv = { ...fix.env, PATH: path.dirname(process.execPath) };
-        const indexed = spawnSync(process.execPath, [path.join(targets.skill, 'scripts', 'project-index.js'), fix.project],
+        const indexCommand = path.join(targets.skill, 'scripts', 'project-index.js');
+        const runtimeMarker = path.join(targets.skill, 'runtime', '.serena-2.1.0');
+        fs.renameSync(runtimeMarker, `${runtimeMarker}.test-backup`);
+        const unavailable = spawnSync(process.execPath, [indexCommand, fix.project], { cwd: fix.project, env: clientEnv, encoding: 'utf8' });
+        assert.notEqual(unavailable.status, 0);
+        assert.match(unavailable.stderr, /Indexing failed/);
+        assert.equal(fs.existsSync(path.join(fix.project, '.serena')), false);
+        fs.renameSync(`${runtimeMarker}.test-backup`, runtimeMarker);
+        const indexed = spawnSync(process.execPath, [indexCommand, fix.project],
           { cwd: fix.project, env: clientEnv, encoding: 'utf8' });
         assert.equal(indexed.status, 0, indexed.stderr);
         const started = spawnSync(process.execPath, server.args, { cwd: path.join(fix.project, 'nested'), env: clientEnv, encoding: 'utf8' });
@@ -206,6 +214,14 @@ test('does not start Serena after a failed index', { skip: process.platform === 
     const script = path.join(targetPaths(fix, 'copilot', 'project').skill, 'scripts', 'project-index.js');
     const options = { cwd: fix.project, env: fix.env, encoding: 'utf8' };
     assert.equal(spawnSync(process.execPath, [script, fix.project], options).status, 0);
+    const executable = path.join(targetPaths(fix, 'copilot', 'project').skill, 'runtime', 'bin', 'serena');
+    const indexedMarker = path.join(fix.project, '.serena', '.development-workflow-indexed');
+    fs.renameSync(executable, `${executable}.test-backup`);
+    const unavailable = spawnSync(process.execPath, [script, fix.project], options);
+    assert.notEqual(unavailable.status, 0);
+    assert.match(unavailable.stderr, /Indexing failed/);
+    assert.ok(fs.existsSync(indexedMarker));
+    fs.renameSync(`${executable}.test-backup`, executable);
     const failed = spawnSync(process.execPath, [script, fix.project], { ...options, env: { ...fix.env, FAIL_INDEX: '1' } });
     assert.notEqual(failed.status, 0);
     assert.match(failed.stderr, /indexing failed/);

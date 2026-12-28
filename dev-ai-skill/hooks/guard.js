@@ -109,15 +109,29 @@ function isSimpleCommit(words) {
 }
 
 function scanStaged(cwd) {
-  const result = spawnSync('gitleaks', ['git', '--pre-commit', '--redact', '--staged', '--no-banner'], {
+  const diff = spawnSync('git', [
+    'diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-color', '--text',
+    '--no-renames', '--src-prefix=a/', '--dst-prefix=b/',
+  ], {
     cwd,
-    stdio: 'ignore',
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  if (diff.error) {
+    const reason = diff.error.code === 'ENOBUFS' ? 'diff exceeds 64 MiB' : diff.error.code || 'execution error';
+    return `Could not read the staged Git diff (${reason}). Review the Git error before committing.`;
+  }
+  if (diff.status !== 0) return `Could not read the staged Git diff (exit ${diff.status}). Review the Git error before committing.`;
+  const result = spawnSync('betterleaks', ['stdin', '--git-diff', '--redact', '--analyze=false', '--validate=false'], {
+    cwd,
+    input: diff.stdout,
+    stdio: ['pipe', 'ignore', 'ignore'],
   });
   if (result.error) {
-    return `Gitleaks could not be run (${result.error.code || 'execution error'}). Install and configure a trusted version before committing.`;
+    return `Betterleaks could not be run (${result.error.code || 'execution error'}). Install and configure a trusted version before committing.`;
   }
   if (result.status !== 0) {
-    return 'Gitleaks reported findings or failed. Review the staged changes and run a redacted scan before committing.';
+    return 'Betterleaks reported findings or failed. Review the staged changes and run a redacted scan before committing.';
   }
   return null;
 }
