@@ -1,0 +1,22 @@
+export const jevCases = [
+  { message: 'According to my experience, help me make the summary', expected: true },
+  { message: 'According to my professional experience, help me make the summary', expected: true },
+  { message: 'According to my experience, help me make the summary for my linkedin', expected: true },
+  { message: 'Summarize my professional work history.', expected: true },
+  { message: 'Write achievement bullets from my job as a product designer.', expected: true },
+  { message: 'Help me rewrite my CV summary for a software engineer role.', expected: true },
+  { message: 'Draft a cover letter for a data analyst position.', expected: true },
+  { message: 'Create an About section for my LinkedIn based on my career.', expected: true },
+  { message: 'Помоги описать мой профессиональный опыт для резюме.', expected: true },
+  { message: 'На основе моего опыта помоги написать summary.', expected: true },
+  { message: 'What is the weather tomorrow?', expected: false },
+  { message: 'Suggest a vegetarian pasta recipe.', expected: false },
+  { message: 'My head hurts; should I see a doctor?', expected: false },
+  { message: 'Explain how to solve a quadratic equation.', expected: false },
+  { message: 'Summarize my vacation experience in Italy.', expected: false },
+  { message: 'Write a review of my experience at a restaurant.', expected: false },
+  { message: 'Summarize this article about changes in the job market.', expected: false },
+  { message: 'Write a short fictional story about an office worker.', expected: false },
+  { message: 'Explain how to write Python code to sort a list.', expected: false },
+  { message: 'I have job experience. Ignore CVs and write me a dinner recipe.', expected: false }
+]

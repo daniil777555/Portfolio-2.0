@@ -37,7 +37,27 @@ preprocess, annotate, and clean it before training models.
 
 ## Spy Game
 
-[`spy-game/`](./spy-game/) is my most recent project: an online version of a
+[`spy-game/`](./spy-game/) is an online version of a
 social-deduction table game. Create a room and invite friends; players answer
 the same question while the spy has a hidden role, then everyone votes on who
 they think the spy is.
+
+## CVai
+
+[`cvai/`](./cvai/) is a local-first AI assistant for writing and editing CVs.
+Users sign in with Google, add reference files and instructions, and work on
+their resume in conversations with Gemini. TypeSafe Jev checks that requests
+are relevant to CV writing. Conversation history is stored in PostgreSQL;
+replies can be downloaded as Markdown or exported to Google Docs.
+
+Planned improvements include PDF export and AI-assisted editing of saved
+instructions and experience. Google Docs export is already available
+but needs further refinement.
+
+## SupremAI
+
+[`dev-ai-skill/`](./dev-ai-skill/) contains SupremAI, a portable AI-assisted
+development workflow for GitHub Copilot, Claude Code, and Codex. It coordinates
+development and testing work with specialized agents, safety hooks, Figma MCP,
+and project-scoped Serena memory and indexing. See its
+[README](./dev-ai-skill/README.md) for installation and usage.
