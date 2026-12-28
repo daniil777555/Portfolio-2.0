@@ -1,0 +1,25 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node -e \"require(require('node:path').join(require('node:os').homedir(),'.agents','skills','supremai','hooks','guard.js')).main('codex')\""
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node -e \"require(require('node:path').join(require('node:os').homedir(),'.agents','skills','supremai','hooks','checks.js')).main()\""
+          }
+        ]
+      }
+    ]
+  }
+}
