@@ -142,7 +142,7 @@ function sensitivePath(file) {
 function affectedFiles(args, toolName) {
   const name = toolName.toLowerCase();
   if (name === 'apply_patch') {
-    if (typeof args.command !== 'string') throw new TypeError('patch input must contain a command');
+    if (typeof args.command !== 'string') return [];
     return [...args.command.matchAll(/^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm)].map((match) => match[1]);
   }
   if (!['edit', 'write', 'multiedit', 'notebookedit', 'create', 'create_file', 'write_file', 'str_replace_editor'].includes(name)) return [];
@@ -154,16 +154,36 @@ function affectedFiles(args, toolName) {
 }
 
 function decision(event, platform, home = os.homedir(), scanner = scanStaged) {
+  const toolName = String(platform === 'copilot' ? (event.toolName ?? '') : (event.tool_name ?? ''));
+  const isCopilotPatch = platform === 'copilot' && toolName.toLowerCase() === 'apply_patch';
   let args = platform === 'copilot' ? (event.toolArgs ?? {}) : (event.tool_input ?? {});
-  if (typeof args === 'string') args = JSON.parse(args);
+
+  if (typeof args === 'string') {
+    if (isCopilotPatch) {
+      try {
+        const parsed = JSON.parse(args);
+        args = typeof parsed === 'string' ? { command: parsed } : parsed;
+      } catch {
+        args = { command: args };
+      }
+    } else {
+      args = JSON.parse(args);
+    }
+  }
+
+  if (isCopilotPatch && (!args || typeof args !== 'object' || Array.isArray(args))) {
+    args = {};
+  }
   if (!args || typeof args !== 'object' || Array.isArray(args)) {
     throw new TypeError('tool arguments must be an object');
   }
-  const toolName = String(platform === 'copilot' ? (event.toolName ?? '') : (event.tool_name ?? ''));
   const files = affectedFiles(args, toolName);
   let action;
   let reason;
-  if (files.some(sensitivePath)) {
+  if (isCopilotPatch && (typeof args.command !== 'string' || files.length === 0)) {
+    action = 'ask';
+    reason = 'Could not inspect the patch paths. Review the patch before approving it.';
+  } else if (files.some(sensitivePath)) {
     action = platform === 'codex' ? 'deny' : 'ask';
     reason = platform === 'codex'
       ? 'Protected file change requires user review; Codex cannot request approval from this hook.'

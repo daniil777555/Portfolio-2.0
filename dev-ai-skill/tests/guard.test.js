@@ -143,6 +143,25 @@ test('protects sensitive file edits without treating reads as writes', () => {
   assert.equal(result.hookSpecificOutput.permissionDecision, 'deny');
 });
 
+test('handles Copilot apply_patch freeform arguments and asks on uninspectable patches', () => {
+  const sensitivePatch = '*** Begin Patch\n*** Update File: src/app.js\n*** Move to: .github/workflows/test.yml\n*** End Patch';
+  const safePatch = '*** Begin Patch\n*** Update File: src/app.js\n*** End Patch';
+  for (const toolArgs of [
+    sensitivePatch,
+    JSON.stringify(sensitivePatch),
+    { command: sensitivePatch },
+  ]) {
+    const result = decision({ toolName: 'apply_patch', toolArgs }, 'copilot');
+    assert.equal(result.permissionDecision, 'ask');
+  }
+
+  const safe = decision({ toolName: 'apply_patch', toolArgs: safePatch }, 'copilot');
+  assert.deepEqual(safe, {});
+
+  const uninspectable = decision({ toolName: 'apply_patch', toolArgs: {} }, 'copilot');
+  assert.equal(uninspectable.permissionDecision, 'ask');
+});
+
 test('runs only explicitly configured checks and prevents continuation loops', () => {
   assert.deepEqual(checkStop({}, ''), {});
   const successful = JSON.stringify([[process.execPath, '-e', 'process.exit(0)']]);
