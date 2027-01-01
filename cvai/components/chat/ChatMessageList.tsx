@@ -1,9 +1,12 @@
 'use client'
 
-import { useCallback, useLayoutEffect, useRef } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
+import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual'
 import Link from 'next/link'
 import ChatMarkdown from '@/components/chat/ChatMarkdown'
 import type { ChatMessage } from '@/components/types'
+
+const typingKey = 'typing-indicator'
 
 export default function ChatMessageList({
   messages,
@@ -11,31 +14,71 @@ export default function ChatMessageList({
   sending,
   onSuggestion,
   onExport,
-  exportingId
+  onExportPdf,
+  exportingId,
+  pinnedMessageId,
+  hasOlder,
+  loadingOlder,
+  olderError,
+  onLoadOlder,
+  composerHeight
 }: {
   messages: ChatMessage[]
   firstName: string
   sending: boolean
   onSuggestion: (text: string) => void
-  onExport: (messageId: string) => void
+  onExport: (message: ChatMessage) => void
+  onExportPdf: (message: ChatMessage) => void
   exportingId: string | null
+  pinnedMessageId: string | null
+  hasOlder: boolean
+  loadingOlder: boolean
+  olderError: string
+  onLoadOlder: () => void
+  composerHeight: number
 }) {
   const messagesList = useRef<HTMLDivElement>(null)
-  const lastMessage = useRef<HTMLDivElement>(null)
-  const typingMessage = useRef<HTMLDivElement>(null)
   const followLatest = useRef(true)
   const autoScrolling = useRef(false)
   const scrollTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const positioned = useRef(false)
   const previousLastMessageId = useRef<string | undefined>(undefined)
+  const focusedId = useRef<string | null>(null)
+  const olderRequested = useRef(false)
+  const count = messages.length + (sending && messages.length > 0 ? 1 : 0)
   const lastMessageId = messages.at(-1)?.id
   const lastMessageRole = messages.at(-1)?.role
 
+  // The focused row stays mounted outside the visible range, so focus is not lost.
+  function extractRange(range: Range) {
+    const indexes = defaultRangeExtractor(range)
+    const pinned = messages.findIndex((message) => message.id === pinnedMessageId)
+    const focused = messages.findIndex((message) => message.id === focusedId.current)
+    return [...new Set([...indexes, pinned, focused].filter((index) => index >= 0))].sort((a, b) => a - b)
+  }
+
+  // eslint-disable-next-line react-hooks/incompatible-library
+  const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
+    count,
+    getScrollElement: () => messagesList.current,
+    getItemKey: (index) => messages[index]?.id ?? typingKey,
+    estimateSize: () => 140,
+    overscan: 4,
+    paddingStart: 49,
+    paddingEnd: 18 + composerHeight,
+    rangeExtractor: extractRange,
+    // Keeps the row at the top of the viewport in place when older messages are prepended.
+    anchorTo: 'end',
+    // Following new messages is decided here, not by pinning the end of the list.
+    scrollEndThreshold: -1
+  })
+
   const updateFollowLatest = useCallback(() => {
     const list = messagesList.current
-    const last = lastMessage.current
     if (!list) return
-    followLatest.current = !last || list.getBoundingClientRect().bottom >= last.getBoundingClientRect().top - 120
-  }, [])
+    const last = virtualizer.measurementsCache[messages.length - 1]
+    followLatest.current = !last || list.scrollTop + list.clientHeight - composerHeight >= last.start - 120
+  }, [composerHeight, messages.length, virtualizer])
 
   const finishAutoScroll = useCallback(() => {
     if (scrollTimeout.current !== null) clearTimeout(scrollTimeout.current)
@@ -44,48 +87,103 @@ export default function ChatMessageList({
     updateFollowLatest()
   }, [updateFollowLatest])
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     const list = messagesList.current
     if (!list) return
     list.addEventListener('scrollend', finishAutoScroll)
-    return () => {
-      list.removeEventListener('scrollend', finishAutoScroll)
-      if (scrollTimeout.current !== null) clearTimeout(scrollTimeout.current)
-    }
+    return () => list.removeEventListener('scrollend', finishAutoScroll)
   }, [finishAutoScroll])
 
+  useEffect(() => () => {
+    if (scrollTimeout.current !== null) clearTimeout(scrollTimeout.current)
+  }, [])
+
+  // Effects that run again (Strict Mode) also restart the virtualizer, so position again.
+  useLayoutEffect(() => () => { positioned.current = false }, [])
+
   useLayoutEffect(() => {
-    const list = messagesList.current
+    if (messages.length === 0) {
+      positioned.current = false
+      previousLastMessageId.current = undefined
+      return
+    }
     const changed = previousLastMessageId.current !== lastMessageId
     previousLastMessageId.current = lastMessageId
+    if (!positioned.current) {
+      positioned.current = true
+      virtualizer.scrollToIndex(count - 1, { align: 'start' })
+      return
+    }
     const target = sending && (!changed || lastMessageRole === 'user')
-      ? typingMessage.current
-      : changed ? lastMessage.current : null
-    if (!list || !target || !followLatest.current) return
-    const top = list.scrollTop + target.getBoundingClientRect().top - list.getBoundingClientRect().top - list.clientTop
-    const boundedTop = Math.max(0, Math.min(top, list.scrollHeight - list.clientHeight))
-    if (Math.abs(list.scrollTop - boundedTop) < 1) return
-    if (scrollTimeout.current !== null) clearTimeout(scrollTimeout.current)
-    autoScrolling.current = true
+      ? messages.length
+      : changed ? messages.length - 1 : null
+    if (target === null || !followLatest.current) return
     const behavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'
-    list.scrollTo({ top: boundedTop, behavior })
-    if (behavior === 'instant') finishAutoScroll()
-    else scrollTimeout.current = setTimeout(finishAutoScroll, 1500)
-  }, [lastMessageId, lastMessageRole, sending, finishAutoScroll])
+    if (scrollTimeout.current !== null) clearTimeout(scrollTimeout.current)
+    autoScrolling.current = behavior === 'smooth'
+    if (behavior === 'smooth') scrollTimeout.current = setTimeout(finishAutoScroll, 1500)
+    virtualizer.scrollToIndex(target, { align: 'start', behavior })
+    // Only a new last message or the typing state may move the reader, not prepended pages.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastMessageId, sending])
 
   function interruptAutoScroll() {
     const list = messagesList.current
     if (!list || !autoScrolling.current) return
-    list.scrollTo({ top: list.scrollTop, behavior: 'instant' })
+    virtualizer.scrollToOffset(list.scrollTop)
     finishAutoScroll()
   }
 
+  const loadOlderNearTop = useCallback(() => {
+    const list = messagesList.current
+    if (!list?.clientHeight || !positioned.current || !hasOlder || loadingOlder || olderError || olderRequested.current) return
+    // A list shorter than its viewport stays at the top, so it loads without scrolling.
+    if (list.scrollTop > 120) return
+    olderRequested.current = true
+    onLoadOlder()
+  }, [hasOlder, loadingOlder, olderError, onLoadOlder])
+
+  // A request is released only once its result has been rendered.
+  useEffect(() => {
+    olderRequested.current = false
+  }, [loadingOlder, messages.length, olderError])
+
+  const totalSize = virtualizer.getTotalSize()
+  useEffect(() => {
+    const list = messagesList.current
+    if (!list) return
+    // Wait a frame, so that scroll positioning for this render has been applied.
+    let frame = requestAnimationFrame(loadOlderNearTop)
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(loadOlderNearTop)
+    })
+    observer.observe(list)
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+    }
+  }, [loadOlderNearTop, messages.length, totalSize])
+
   return (
-    <>
+    <div className="messages-region">
+      {(loadingOlder || olderError) && (
+        <div className="older-status">
+          {loadingOlder ? <span role="status">Loading older messages...</span> : (
+            <span role="alert">{olderError} <button type="button" onClick={onLoadOlder}>Retry older messages</button></span>
+          )}
+        </div>
+      )}
       <div
         className="messages"
         ref={messagesList}
-        onScroll={() => { if (!autoScrolling.current) updateFollowLatest() }}
+        role="region"
+        aria-label="Conversation messages"
+        tabIndex={0}
+        onScroll={() => {
+          if (!autoScrolling.current) updateFollowLatest()
+          loadOlderNearTop()
+        }}
         onWheel={interruptAutoScroll}
         onTouchStart={interruptAutoScroll}
         onPointerDown={interruptAutoScroll}
@@ -94,7 +192,7 @@ export default function ChatMessageList({
         }}
       >
         {messages.length === 0 ? (
-          <div className="welcome-message">
+          <div className="welcome-message" style={{ paddingBottom: 18 + composerHeight }}>
             <div className="assistant-avatar">C</div>
             <div className="welcome-content">
               <div className="message-author">CVai <span>JUST NOW</span></div>
@@ -113,50 +211,126 @@ export default function ChatMessageList({
               </div>
             </div>
           </div>
-        ) : messages.map((message, index) => (
-          <div className={`message-row ${message.role === 'user' ? 'user-row' : ''}`} key={message.id} ref={index === messages.length - 1 ? lastMessage : null}>
-            {message.role === 'assistant' && <div className="assistant-avatar small-avatar">C</div>}
-            <div className="message-column">
-              <div className="message-author">{message.role === 'assistant' ? 'CVai' : 'YOU'} <span>{message.role === 'assistant' ? message.includeInContext ? 'DRAFTING PARTNER' : 'NOTICE' : 'MESSAGE'}</span></div>
-              <div className={`message-bubble ${message.role === 'user' ? 'user-bubble' : 'assistant-bubble'}`}>
-                {message.role === 'assistant'
-                  ? <div className="markdown"><ChatMarkdown>{message.content}</ChatMarkdown></div>
-                  : message.content}
-              </div>
-              {message.role === 'assistant' && message.includeInContext && (
-                <div className="message-actions">
-                  <button type="button" onClick={() => {
-                    const url = URL.createObjectURL(new Blob([message.content], { type: 'text/markdown;charset=utf-8' }))
-                    const link = document.createElement('a')
-                    link.href = url
-                    link.download = 'cvai-reply.md'
-                    link.click()
-                    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-                  }}>Download Markdown</button>
-                  <button type="button" onClick={() => onExport(message.id)} disabled={exportingId !== null}>
-                    {exportingId === message.id ? 'Exporting...' : 'Export to Google Docs'}
-                  </button>
+        ) : (
+          <div
+            className="virtual-messages"
+            role="list"
+            style={{
+              height: totalSize
+            }}
+          >
+            {virtualizer.getVirtualItems().map((item) => {
+              const message = messages[item.index]
+              return (
+                <div
+                  className="virtual-row"
+                  key={item.key}
+                  ref={virtualizer.measureElement}
+                  data-index={item.index}
+                  data-message-id={message?.id}
+                  role="listitem"
+                  aria-posinset={item.index + 1}
+                  aria-setsize={hasOlder ? -1 : count}
+                  style={{
+                    transform: `translateY(${item.start}px)`
+                  }}
+                  onFocus={() => { focusedId.current = message?.id ?? null }}
+                  onBlur={() => { focusedId.current = null }}
+                >
+                  {message ? (
+                    <div className={`message-row ${message.role === 'user' ? 'user-row' : ''}`}>
+                      {message.role === 'assistant' && <div className="assistant-avatar small-avatar">C</div>}
+                      <div className="message-column">
+                        <div className="message-author">{message.role === 'assistant' ? 'CVai' : 'YOU'} <span>{message.role === 'assistant' ? message.includeInContext ? 'DRAFTING PARTNER' : 'NOTICE' : 'MESSAGE'}</span></div>
+                        <div className={`message-bubble ${message.role === 'user' ? 'user-bubble' : 'assistant-bubble'}`}>
+                          {message.role === 'assistant'
+                            ? <div className="markdown"><ChatMarkdown>{message.content}</ChatMarkdown></div>
+                            : message.content}
+                        </div>
+                        {message.role === 'assistant' && message.includeInContext && (
+                          <div className="message-actions">
+                            <button type="button" onClick={() => {
+                              const url = URL.createObjectURL(new Blob([message.content], { type: 'text/markdown;charset=utf-8' }))
+                              const link = document.createElement('a')
+                              link.href = url
+                              link.download = 'cvai-reply.md'
+                              link.click()
+                              window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+                            }}>Download Markdown</button>
+                            <button type="button" onClick={() => { if (!exportingId) onExportPdf(message) }} aria-disabled={exportingId !== null}>
+                              Download PDF
+                            </button>
+                            <button type="button" onClick={() => { if (!exportingId) onExport(message) }} aria-disabled={exportingId !== null}>
+                              {exportingId === message.id ? 'Exporting...' : 'Export to Google Docs'}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="message-row">
+                      <div className="assistant-avatar small-avatar">C</div>
+                      <div className="message-column">
+                        <div className="message-author">CVai <span>THINKING</span></div>
+                        <div className="typing-indicator"><i /><i /><i /></div>
+                      </div>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
-          </div>
-        ))}
-        {sending && (
-          <div className="message-row" ref={typingMessage}>
-            <div className="assistant-avatar small-avatar">C</div>
-            <div className="message-column">
-              <div className="message-author">CVai <span>THINKING</span></div>
-              <div className="typing-indicator"><i /><i /><i /></div>
-            </div>
+              )
+            })}
           </div>
         )}
       </div>
       <style jsx>{`
+        .messages-region {
+          position: relative;
+          min-height: 0;
+          flex: 1;
+          display: flex;
+          flex-direction: column;
+        }
+
+        .older-status {
+          position: absolute;
+          z-index: 1;
+          top: 8px;
+          left: 50%;
+          width: max-content;
+          max-width: calc(100% - 24px);
+          padding: 6px 10px;
+          border: 1px solid #dfe5dd;
+          border-radius: 7px;
+          background: #fffefa;
+          color: #50665a;
+          font-size: 12px;
+          transform: translateX(-50%);
+        }
+
+        .virtual-messages {
+          position: relative;
+          width: 100%;
+        }
+
+        .virtual-row {
+          position: absolute;
+          top: 0;
+          left: 0;
+          display: flow-root;
+          width: 100%;
+          padding-bottom: 21px;
+        }
+
         .messages {
           min-height: 0;
           flex: 1;
           overflow-y: auto;
-          padding: 28px 30px 18px;
+          overflow-anchor: none;
+          padding: 0 30px;
+        }
+
+        .welcome-message {
+          padding: 28px 0 18px;
         }
 
         .welcome-message,
@@ -339,10 +513,6 @@ export default function ChatMessageList({
           color: #87a290;
         }
 
-        .message-row {
-          margin: 21px 0;
-        }
-
         .user-row {
           justify-content: flex-end;
         }
@@ -418,14 +588,14 @@ export default function ChatMessageList({
           cursor: pointer;
         }
 
-        .message-actions button:disabled {
+        .message-actions button[aria-disabled="true"] {
           opacity: .5;
           cursor: wait;
         }
 
         @media (max-width: 650px) {
           .messages {
-            padding: 21px 15px 14px;
+            padding: 0 15px;
           }
 
           .welcome-message,
@@ -440,6 +610,6 @@ export default function ChatMessageList({
 
         }
       `}</style>
-    </>
+    </div>
   )
 }

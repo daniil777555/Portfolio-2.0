@@ -1,140 +1,196 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { SubmitEvent } from 'react'
+import { skipToken, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import LoadingScreen from '@/components/LoadingScreen'
 import Notice from '@/components/Notice'
-import { Toast, ToastViewport } from '@/components/Toast'
+import { useNotification } from '@/components/NotificationContext'
 import ChatComposer from '@/components/chat/ChatComposer'
 import ChatMessageList from '@/components/chat/ChatMessageList'
+import ExportDocumentDialog from '@/components/chat/ExportDocumentDialog'
 import { useChatDrawer } from '@/components/chat/ChatDrawerContext'
-import type { ChatMessage, Conversation } from '@/components/types'
+import type { ChatMessage, ExportOption } from '@/components/types'
 import { useSession } from '@/components/useSession'
-
-function messageFromError(value: unknown): string {
-  if (value && typeof value === 'object' && 'error' in value && typeof value.error === 'string') {
-    return value.error
-  }
-  return 'Something went wrong. Please try again.'
-}
-
-async function readResponse<T>(response: Response): Promise<T> {
-  const data: unknown = await response.json().catch(() => null)
-  if (!response.ok) throw new Error(messageFromError(data))
-  return data as T
-}
+import {
+  captureChatSession,
+  conversationsKey,
+  conversationsQueryOptions,
+  exportMessageToDocs,
+  exportMessageToPdf,
+  flattenConversations,
+  flattenMessages,
+  historyKey,
+  historyQueryOptions,
+  retainExportSelection,
+  syncConversations,
+  syncErrorKey
+} from '@/lib/chat'
+import {
+  beginChatSend,
+  belongsToChat,
+  clearSettledSends,
+  completeChatSend,
+  draftKey,
+  getDraft,
+  refreshSentHistory,
+  resetDraft,
+  sendMutationKey,
+  sendsKey,
+  takeRestoredText,
+  type ChatDraft,
+  type ChatSend,
+  type ChatSendVariables
+} from '@/lib/chat-send'
+import { openInNewTab } from '@/lib/open-in-new-tab'
 
 export default function ChatPage() {
   const { user, loading } = useSession()
   const router = useRouter()
   const pathname = usePathname()
+  const queryClient = useQueryClient()
   const { open: drawerOpen, setOpen: setDrawerOpen, buttonRef: drawerButton } = useChatDrawer()
+  const notify = useNotification()
   const routeId = pathname.startsWith('/chat/') ? pathname.slice('/chat/'.length) : null
-  const [conversations, setConversations] = useState<Conversation[]>([])
   const [conversationId, setConversationId] = useState<string | null>(null)
-  const [messages, setMessages] = useState<ChatMessage[]>([])
   const [chatText, setChatText] = useState('')
-  const [historyLoading, setHistoryLoading] = useState(false)
-  const [historyError, setHistoryError] = useState('')
-  const [listError, setListError] = useState('')
-  const [notifications, setNotifications] = useState<{ id: number, variant: 'error' | 'success' | 'info', message: string, url?: string }[]>([])
-  const nextNotificationId = useRef(0)
-  const [pending, setPending] = useState<string[]>([])
-  const [viewSelection, setViewSelection] = useState(0)
-  const [optimisticMessages, setOptimisticMessages] = useState<{
-    conversationId: string | null
-    selection: number
-    message: ChatMessage
-    awaitingHistory: boolean
-  }[]>([])
-  const [creating, setCreating] = useState(false)
+  const [composerHeight, setComposerHeight] = useState(0)
+  const [adoptedId, setAdoptedId] = useState<string | null>(null)
+  const [listKey, setListKey] = useState(0)
   const [exportingId, setExportingId] = useState<string | null>(null)
+  const [exportSelection, setExportSelection] = useState<{ messageId: string, options: ExportOption[], conversationId: string, userEmail: string, pathname: string, format: 'docs' | 'pdf' } | null>(null)
   const drawerClose = useRef<HTMLButtonElement>(null)
+  const conversationList = useRef<HTMLElement>(null)
   const activeId = useRef<string | null>(null)
   const selectionVersion = useRef(0)
-  const historyVersion = useRef(0)
-  const listVersion = useRef(0)
-  const pendingIds = useRef(new Set<string>())
-  const creatingVersion = useRef<number | null>(null)
   const mounted = useRef(false)
 
-  const loadHistory = useCallback(async (id: string, selection: number) => {
-    const request = ++historyVersion.current
-    setHistoryLoading(true)
-    setHistoryError('')
-    try {
-      const response = await fetch(`/api/conversations/${encodeURIComponent(id)}`, { cache: 'no-store' })
-      const data = await readResponse<{ conversation: Conversation, messages: ChatMessage[] }>(response)
-      if (mounted.current && activeId.current === id && selectionVersion.current === selection && historyVersion.current === request) {
-        setMessages(data.messages)
-        setOptimisticMessages((current) => current.filter((item) => item.conversationId !== id || !item.awaitingHistory))
-      }
-    } catch (error) {
-      if (mounted.current && activeId.current === id && selectionVersion.current === selection && historyVersion.current === request) {
-        setHistoryError(error instanceof Error ? error.message : 'Could not load conversation history.')
-      }
-    } finally {
-      if (mounted.current && activeId.current === id && selectionVersion.current === selection && historyVersion.current === request) {
-        setHistoryLoading(false)
-      }
-    }
-  }, [])
+  const list = useInfiniteQuery({ ...conversationsQueryOptions, enabled: !!user })
+  const history = useInfiniteQuery({
+    ...historyQueryOptions(conversationId ?? ''),
+    enabled: !!user && !!conversationId
+  })
+  // The mutation carries on after this view unmounts.
+  const { mutate: runSend } = useMutation({
+    mutationKey: sendMutationKey,
+    mutationFn: (variables: ChatSendVariables) => completeChatSend(queryClient, variables, notify)
+  })
+  const { data: sends } = useQuery<ChatSend[]>({ queryKey: sendsKey, queryFn: skipToken, gcTime: Infinity })
+  const { data: draft } = useQuery<ChatDraft>({ queryKey: draftKey, queryFn: skipToken, gcTime: Infinity })
+  const { mutateAsync: exportRequest } = useMutation({
+    mutationFn: ({ messageId, documentIndex }: { messageId: string, documentIndex?: number }) =>
+      exportMessageToDocs(messageId, documentIndex)
+  })
+  const { mutateAsync: exportPdfRequest } = useMutation({
+    mutationFn: ({ messageId, documentIndex }: { messageId: string, documentIndex?: number }) =>
+      exportMessageToPdf(messageId, documentIndex)
+  })
+  const conversations = useMemo(() => flattenConversations(list.data?.pages ?? []), [list.data])
+  const messages = useMemo(() => flattenMessages(history.data?.pages ?? []), [history.data])
+
+  const { data: historySyncError } = useQuery<string | null>({
+    queryKey: syncErrorKey(historyKey(conversationId ?? '')),
+    queryFn: skipToken
+  })
+  const { data: listSyncError } = useQuery<string | null>({
+    queryKey: syncErrorKey(conversationsKey),
+    queryFn: skipToken
+  })
+
+  // The refresh itself also runs after this view is gone, as long as the session is the same.
+  const refreshHistory = useCallback(async (id: string) => {
+    await refreshSentHistory(queryClient, id, captureChatSession(queryClient))
+  }, [queryClient])
+
+  const refreshConversations = useCallback(async () => {
+    await syncConversations(queryClient, captureChatSession(queryClient))
+  }, [queryClient])
 
   const selectConversation = useCallback((id: string | null) => {
     const selection = ++selectionVersion.current
-    setViewSelection(selection)
-    ++historyVersion.current
+    setListKey(selection)
+    // Another choice of chat means a creation still in flight must not take over the view.
+    resetDraft(queryClient)
+    setAdoptedId(null)
     activeId.current = id
     setConversationId(id)
-    setMessages([])
     setChatText('')
-    setHistoryError('')
-    setHistoryLoading(false)
-    setCreating(false)
     setExportingId(null)
+    setExportSelection(null)
     setDrawerOpen(false)
-    if (id) void loadHistory(id, selection)
-  }, [loadHistory, setDrawerOpen])
-
-  const loadConversations = useCallback(() => {
-    const request = ++listVersion.current
-    return fetch('/api/conversations', { cache: 'no-store' })
-      .then((response) => readResponse<{ conversations: Conversation[] }>(response))
-      .then((data) => {
-        if (!mounted.current || request !== listVersion.current) return
-        setConversations(data.conversations)
-        setListError('')
+    // Cached history stays visible while newer messages are fetched.
+    if (id && queryClient.getQueryData(historyKey(id)) !== undefined) {
+      queueMicrotask(() => {
+        if (mounted.current && activeId.current === id && selectionVersion.current === selection) void refreshHistory(id)
       })
-      .catch((error: unknown) => {
-        if (mounted.current && request === listVersion.current) {
-          setListError(error instanceof Error ? error.message : 'Could not load conversations.')
-        }
-      })
-  }, [])
+    }
+  }, [queryClient, refreshHistory, setDrawerOpen])
 
   useEffect(() => {
-    const listCounter = listVersion
-    const historyCounter = historyVersion
+    let active = true
     mounted.current = true
-    if (user) void loadConversations()
+    // A list cached by an earlier visit is shown at once and then brought up to date.
+    if (user && queryClient.getQueryData(conversationsKey) !== undefined) {
+      queueMicrotask(() => {
+        if (active) void refreshConversations()
+      })
+    }
     return () => {
+      active = false
       mounted.current = false
       activeId.current = null
-      ++listCounter.current
-      ++historyCounter.current
     }
-  }, [loadConversations, user])
+  }, [queryClient, refreshConversations, user])
 
   useEffect(() => {
     if (user && activeId.current !== routeId) selectConversation(routeId)
   }, [routeId, selectConversation, user])
 
-  function notify(variant: 'error' | 'success' | 'info', message: string, url?: string) {
-    const id = nextNotificationId.current++
-    setNotifications((current) => [...current, { id, variant, message, url }])
-  }
+  // Opens the conversation created for the new-chat view, also after a visit to another page.
+  useEffect(() => {
+    const id = draft?.conversationId
+    if (!user || routeId !== null || !id) return
+    queueMicrotask(() => {
+      if (!mounted.current || activeId.current !== null || getDraft(queryClient)?.conversationId !== id) return
+      activeId.current = id
+      setConversationId(id)
+      setAdoptedId(id)
+      resetDraft(queryClient)
+      router.push(`/chat/${encodeURIComponent(id)}`)
+    })
+  }, [draft?.conversationId, queryClient, routeId, router, user])
+
+  const shownId = conversationId ?? (routeId === null ? draft?.conversationId ?? null : null)
+  const viewSends = (sends ?? []).filter((send) => belongsToChat(send, shownId, draft?.id))
+  const restorableId = viewSends.find((send) => send.restore)?.clientMessageId
+
+  useEffect(() => {
+    if (!restorableId || routeId !== conversationId) return
+    queueMicrotask(() => {
+      if (!mounted.current) return
+      const text = takeRestoredText(queryClient, restorableId)
+      if (text !== null) setChatText((current) => current || text)
+    })
+  }, [conversationId, queryClient, restorableId, routeId])
+
+  const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = list
+  const loadMoreConversations = useCallback(() => {
+    const nav = conversationList.current
+    if (!nav?.clientHeight || !hasNextPage || isFetchingNextPage || isFetchNextPageError) return
+    // This is also true while the rows do not fill the list, so no scrolling is needed then.
+    if (nav.scrollHeight - nav.scrollTop - nav.clientHeight <= 80) void fetchNextPage({ cancelRefetch: false })
+  }, [fetchNextPage, hasNextPage, isFetchNextPageError, isFetchingNextPage])
+
+  useEffect(() => {
+    const nav = conversationList.current
+    if (!nav) return
+    const observer = new ResizeObserver(loadMoreConversations)
+    observer.observe(nav)
+    loadMoreConversations()
+    return () => observer.disconnect()
+  }, [conversations.length, loadMoreConversations, loading])
 
   useEffect(() => {
     if (!drawerOpen) return
@@ -164,106 +220,66 @@ export default function ChatPage() {
     router.push(id ? `/chat/${encodeURIComponent(id)}` : '/chat')
   }
 
-  function changeChatText(value: string) {
-    // Typing in a new chat must not be displaced by the initial list request.
-    if (activeId.current === null) ++selectionVersion.current
-    setChatText(value)
+  const historyLoading = !!conversationId && history.data === undefined && !history.isError
+  const historyError = conversationId && history.data === undefined && history.error
+    ? history.error.message
+    : conversationId ? historySyncError ?? '' : ''
+  const listError = list.data === undefined && list.error ? list.error.message : listSyncError ?? ''
+
+  function retryHistory() {
+    const id = conversationId
+    if (!id) return
+    if (history.data !== undefined) void refreshHistory(id)
+    else void history.refetch().then((result) => {
+      if (mounted.current && result.isSuccess) clearSettledSends(queryClient, id)
+    })
   }
 
-  async function sendMessage(event: FormEvent<HTMLFormElement>) {
+  function sendMessage(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault()
     const text = chatText.trim()
-    const selection = selectionVersion.current
-    let id = activeId.current
-    if (!text || historyLoading || historyError || (id ? pendingIds.current.has(id) : creatingVersion.current === selection)) return
-
-    const clientMessageId = crypto.randomUUID()
-    setViewSelection(selection)
-    setOptimisticMessages((current) => [...current, {
-      conversationId: id,
-      selection,
-      message: { id: clientMessageId, role: 'user', content: text, includeInContext: true, createdAt: new Date().toISOString() },
-      awaitingHistory: false
-    }])
+    if (!text || historyLoading || historyError) return
+    const variables = beginChatSend(queryClient, activeId.current, text)
+    if (!variables) return
     setChatText('')
-    if (!id) {
-      creatingVersion.current = selection
-      setCreating(true)
-      try {
-        const response = await fetch('/api/conversations', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ title: text.replace(/\s+/g, ' ').slice(0, 80) })
-        })
-        const data = await readResponse<{ conversation: Conversation }>(response)
-        id = data.conversation.id
-        if (!mounted.current) return
-        setOptimisticMessages((current) => current.map((item) => item.message.id === clientMessageId ? { ...item, conversationId: id } : item))
-        ++listVersion.current
-        setConversations((current) => [data.conversation, ...current.filter((item) => item.id !== data.conversation.id)])
-        if (selectionVersion.current === selection && activeId.current === null) {
-          activeId.current = id
-          setConversationId(id)
-          router.push(`/chat/${encodeURIComponent(id)}`)
-        }
-      } catch (error) {
-        if (mounted.current) setOptimisticMessages((current) => current.filter((item) => item.message.id !== clientMessageId))
-        if (mounted.current && selectionVersion.current === selection && activeId.current === null) {
-          setChatText(text)
-          notify('error', error instanceof Error ? error.message : 'Could not create conversation.')
-        }
-        return
-      } finally {
-        if (creatingVersion.current === selection) creatingVersion.current = null
-        if (mounted.current && selectionVersion.current === selection) setCreating(false)
-      }
-    }
-
-    const sendId = id
-    pendingIds.current.add(sendId)
-    setPending((current) => [...current, sendId])
-    try {
-      const response = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ conversationId: sendId, message: text, clientMessageId })
-      })
-      const data = await readResponse<{ conversationId: string, reply: string, userMessageId: string, assistantMessageId: string }>(response)
-      if (data.conversationId !== sendId) throw new Error('The reply belongs to a different conversation.')
-      if (data.userMessageId !== clientMessageId) throw new Error('The reply refers to a different message.')
-    } catch (error) {
-      if (mounted.current) {
-        const message = error instanceof Error ? error.message : 'The request failed.'
-        notify('error', `${message} Check the restored history before resending.`)
-        if (activeId.current === sendId && selectionVersion.current === selection) setChatText(text)
-      }
-    } finally {
-      if (mounted.current) {
-        setOptimisticMessages((current) => current.map((item) => item.message.id === clientMessageId ? { ...item, awaitingHistory: true } : item))
-        if (activeId.current === sendId) await loadHistory(sendId, selectionVersion.current)
-        if (mounted.current) {
-          setPending((current) => current.filter((item) => item !== sendId))
-          void loadConversations()
-        }
-      }
-      pendingIds.current.delete(sendId)
-    }
+    runSend(variables)
   }
 
-  async function exportMessage(messageId: string) {
+  function chooseExport(message: ChatMessage, format: 'docs' | 'pdf') {
+    if (exportingId || !conversationId || !user) return
+    const options = message.exportOptions
+    if (options && options.length > 1) {
+      setExportSelection({ messageId: message.id, options, conversationId, userEmail: user.email, pathname, format })
+      return
+    }
+    void exportMessage(message.id, format)
+  }
+
+  async function exportMessage(messageId: string, format: 'docs' | 'pdf', documentIndex?: number) {
     const selection = selectionVersion.current
     if (exportingId) return
+    const sameSession = captureChatSession(queryClient)
     setExportingId(messageId)
     try {
-      const response = await fetch('/api/docs/export', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messageId })
-      })
-      const data = await readResponse<{ documentUrl: string }>(response)
-      const url = new URL(data.documentUrl)
-      if (url.protocol !== 'https:' || url.hostname !== 'docs.google.com') throw new Error('Invalid Google Docs link.')
-      if (mounted.current && selectionVersion.current === selection) notify('success', 'Export complete.', url.href)
+      if (format === 'pdf') {
+        const pdf = await exportPdfRequest({ messageId, documentIndex })
+        if (!mounted.current || selectionVersion.current !== selection || !sameSession()) return
+        const url = URL.createObjectURL(pdf)
+        const link = document.createElement('a')
+        link.href = url
+        link.download = 'CVai.pdf'
+        link.click()
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+        notify('success', 'PDF is ready.')
+        return
+      }
+      const url = await exportRequest({ messageId, documentIndex })
+      notify('success', 'Export complete.')
+      window.setTimeout(() => {
+        if (!openInNewTab(url)) {
+          notify('error', 'The document was exported, but the new tab could not be opened. Allow pop-ups and find the document in Google Drive.')
+        }
+      }, 1000)
     } catch (error) {
       if (mounted.current && selectionVersion.current === selection && conversationId) {
         notify('error', error instanceof Error ? error.message : 'Export failed.')
@@ -273,18 +289,21 @@ export default function ChatPage() {
     }
   }
 
+  // Reset during the same render that loses the session or route, before a later return can reopen it.
+  const currentSelection = retainExportSelection(exportSelection, user?.email ?? null, pathname)
+  if (exportSelection !== currentSelection) setExportSelection(currentSelection)
+
   if (loading || !user) return <LoadingScreen />
 
-  const sending = conversationId ? pending.includes(conversationId) : creating
-  const notification = notifications[0]
-  const visibleOptimistic = optimisticMessages.filter((item) =>
-    item.conversationId === conversationId &&
-    (conversationId !== null || item.selection === viewSelection) &&
-    !messages.some((message) => message.id === item.message.id)
-  )
-  const visibleMessages = [...messages, ...visibleOptimistic.map((item) => item.message)]
-  const routeMatches = routeId === conversationId ||
-    (routeId === null && conversationId !== null && optimisticMessages.some((item) => item.conversationId === conversationId && item.selection === viewSelection))
+  const sending = viewSends.some((send) => send.pending)
+  const visibleOptimistic: ChatMessage[] = viewSends
+    .filter((send) => !send.hidden && !messages.some((message) => message.id === send.clientMessageId))
+    .map((send) => ({ id: send.clientMessageId, role: 'user', content: send.text, includeInContext: true, createdAt: send.createdAt }))
+  const visibleMessages = [...messages, ...visibleOptimistic]
+  const routeMatches = routeId === conversationId || (routeId === null && conversationId !== null && conversationId === adoptedId)
+  const selection = routeMatches && currentSelection?.conversationId === conversationId
+    ? currentSelection
+    : null
 
   return (
     <section className="workspace-content">
@@ -305,8 +324,8 @@ export default function ChatPage() {
           <button ref={drawerClose} type="button" className="drawer-close" aria-label="Close conversations" onClick={() => { setDrawerOpen(false); drawerButton.current?.focus() }}>×</button>
           <button type="button" className="new-chat-button" onClick={() => navigateConversation(null)}>＋ New chat</button>
         </div>
-        {listError && <div role="alert" className="list-error">{listError} <button type="button" onClick={() => void loadConversations()}>Retry</button></div>}
-        <nav className="conversation-list" aria-label="Conversation list">
+        {listError && <div role="alert" className="list-error">{listError} <button type="button" onClick={() => void refreshConversations()}>Retry</button></div>}
+        <nav ref={conversationList} className="conversation-list" aria-label="Conversation list" onScroll={loadMoreConversations}>
           {conversations.map((conversation) => (
             <Link href={`/chat/${encodeURIComponent(conversation.id)}`} prefetch={false} key={conversation.id} className={conversation.id === conversationId ? 'selected' : ''} aria-current={conversation.id === conversationId ? 'page' : undefined} onClick={(event) => {
               if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
@@ -316,22 +335,50 @@ export default function ChatPage() {
               {conversation.title}
             </Link>
           ))}
+          {list.isPending && <div role="status" className="list-status">Loading conversations...</div>}
+          {list.isFetchingNextPage && <div role="status" className="list-status">Loading more conversations...</div>}
+          {list.isFetchNextPageError && !list.isFetchingNextPage && (
+            <div role="alert" className="list-error">
+              {list.error.message} <button type="button" onClick={() => void list.fetchNextPage({ cancelRefetch: false })}>Retry loading more</button>
+            </div>
+          )}
         </nav>
       </aside>
       <section className="chat-card" aria-label="CV writing chat">
         <div className="notices">
-          {historyError && <Notice variant="error" role="alert">{historyError} <button type="button" onClick={() => conversationId && void loadHistory(conversationId, selectionVersion.current)}>Retry history</button></Notice>}
+          {historyError && <Notice variant="error" role="alert">{historyError} <button type="button" onClick={retryHistory}>Retry history</button></Notice>}
         </div>
-        <ToastViewport>
-          {notification && <Toast key={notification.id} variant={notification.variant} duration={notification.url ? undefined : 5000} onDismiss={() => setNotifications((current) => current.filter((item) => item.id !== notification.id))}>
-            {notification.message} {notification.url && <a href={notification.url} target="_blank" rel="noreferrer">Open Google Doc ↗</a>}
-          </Toast>}
-        </ToastViewport>
         {!routeMatches || ((historyLoading || historyError) && visibleMessages.length === 0) ? <div className="history-loading" role="status">{historyError ? 'Conversation history is unavailable.' : 'Loading conversation...'}</div> : (
-          <ChatMessageList messages={visibleMessages} firstName={user.name.split(' ')[0]} sending={sending} onSuggestion={changeChatText} onExport={exportMessage} exportingId={exportingId} />
+          <ChatMessageList
+            key={listKey}
+            messages={visibleMessages}
+            firstName={user.name.split(' ')[0]}
+            sending={sending}
+            onSuggestion={setChatText}
+            onExport={(message) => chooseExport(message, 'docs')}
+            onExportPdf={(message) => chooseExport(message, 'pdf')}
+            exportingId={exportingId}
+            pinnedMessageId={selection?.messageId ?? null}
+            hasOlder={history.hasNextPage}
+            loadingOlder={history.isFetchingNextPage}
+            olderError={history.isFetchNextPageError ? history.error.message : ''}
+            onLoadOlder={() => void history.fetchNextPage({ cancelRefetch: false })}
+            composerHeight={composerHeight}
+          />
         )}
-        <ChatComposer value={chatText} onChange={changeChatText} onSubmit={sendMessage} disabled={routeId !== conversationId || sending || historyLoading || !!historyError} />
+        <ChatComposer value={chatText} onChange={setChatText} onSubmit={sendMessage} onHeightChange={setComposerHeight} disabled={routeId !== conversationId || sending || historyLoading || !!historyError} />
       </section>
+      {selection && (
+        <ExportDocumentDialog
+          options={selection.options}
+          format={selection.format}
+          onClose={() => setExportSelection(null)}
+          onSelect={(index) => {
+            setExportSelection(null)
+            void exportMessage(selection.messageId, selection.format, index)
+          }}
+        />
+      )}
       <style jsx>{`
         .workspace-content {
           position: relative;
@@ -375,8 +422,15 @@ export default function ChatPage() {
           cursor: pointer;
         }
 
+        .list-status {
+          padding: 8px;
+          color: #5e6f63;
+          font-size: 12px;
+        }
+
         .conversation-list {
           min-height: 0;
+          flex: 1;
           overflow-y: auto;
           padding: 0 8px 8px;
         }
@@ -408,6 +462,7 @@ export default function ChatPage() {
         }
 
         .chat-card {
+          position: relative;
           min-width: 0;
           min-height: 0;
           flex: 1;

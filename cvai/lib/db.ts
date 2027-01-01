@@ -1,6 +1,9 @@
 import { Pool, type PoolClient } from 'pg'
 
-let pool: Pool | undefined
+const poolKey = Symbol.for('cvai.pg.pool')
+type PoolGlobal = typeof globalThis & {
+  [poolKey]?: Pool
+}
 
 export function getPool(): Pool {
   const connectionString = process.env.DATABASE_URL
@@ -8,8 +11,10 @@ export function getPool(): Pool {
     throw new Error('DATABASE_URL is not configured')
   }
 
-  pool ??= new Pool({ connectionString, max: 10 })
-  return pool
+  // Shared per-process budget: pg max 10 plus TypeORM max 5; global reuse prevents HMR pool growth.
+  const sharedGlobal = globalThis as PoolGlobal
+  sharedGlobal[poolKey] ??= new Pool({ connectionString, max: 10 })
+  return sharedGlobal[poolKey]
 }
 
 export async function inTransaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {

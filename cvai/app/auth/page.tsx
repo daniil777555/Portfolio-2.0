@@ -1,53 +1,35 @@
 'use client'
 
 import Image from 'next/image'
-import { useRouter } from 'next/navigation'
-import { useEffect, useState } from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
+import { Suspense, useEffect, useState } from 'react'
 import Brand from '@/components/Brand'
 import Eyebrow from '@/components/Eyebrow'
 import LoadingScreen from '@/components/LoadingScreen'
 import Notice from '@/components/Notice'
-import type { User } from '@/components/types'
+import { useSession } from '@/components/useSession'
 
-export default function LoginPage() {
+function LoginContent() {
   const router = useRouter()
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  const searchParams = useSearchParams()
+  const [authError] = useState(() => searchParams.get('authError'))
+  const { user, loading, error: sessionError } = useSession()
 
   useEffect(() => {
-    let active = true
-    const params = new URLSearchParams(window.location.search)
-    const authError = params.get('authError')
     if (authError) window.history.replaceState({}, '', '/auth')
+  }, [authError])
 
-    fetch('/api/auth/session', { cache: 'no-store' })
-      .then(async (response) => {
-        if (!response.ok) throw new Error('Session check failed')
-        return response.json() as Promise<{ user: User | null }>
-      })
-      .then((data) => {
-        if (!active) return
-        if (data.user) {
-          router.replace('/chat')
-          return
-        }
-        if (authError) {
-          setError(authError === 'oauth-state'
-            ? 'Google sign-in expired. Please try again.'
-            : 'Google sign-in could not be completed. Check your OAuth configuration.')
-        }
-      })
-      .catch(() => {
-        if (active) setError('Could not check your sign-in. Refresh the page to try again.')
-      })
-      .finally(() => {
-        if (active) setLoading(false)
-      })
-
-    return () => { active = false }
-  }, [router])
+  useEffect(() => {
+    if (!loading && user) router.replace('/chat')
+  }, [loading, router, user])
 
   if (loading) return <LoadingScreen />
+
+  const error = sessionError || (authError
+    ? authError === 'oauth-state'
+      ? 'Google sign-in expired. Please try again.'
+      : 'Google sign-in could not be completed. Please try again.'
+    : '')
 
   return (
     <main className="flex min-h-screen flex-col items-center justify-center px-6 py-11 [background:var(--auth-background)]">
@@ -77,5 +59,13 @@ export default function LoginPage() {
         <span>Make your next move count.</span>
       </footer>
     </main>
+  )
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense fallback={<LoadingScreen />}>
+      <LoginContent />
+    </Suspense>
   )
 }

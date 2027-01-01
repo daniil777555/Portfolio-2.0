@@ -4,6 +4,7 @@ import { access, mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from
 import path from 'node:path'
 import type { PoolClient } from 'pg'
 import { NextRequest } from 'next/server'
+import { DataSource, type FindOptionsWhere, type Repository } from 'typeorm'
 import { DELETE } from '../app/api/account/route'
 import { GET as session } from '../app/api/auth/session/route'
 import { GET as chatGet, POST as chatPost } from '../app/api/chat/route'
@@ -16,10 +17,31 @@ import { GET as docsConnect } from '../app/api/docs/google/route'
 import { GET as docsCallback } from '../app/api/docs/google/callback/route'
 import { getPool } from '../lib/db'
 import { deleteAccountData } from '../lib/delete-account'
+import { UserEntity, type UserRecord } from '../lib/entities/user'
 import { createSessionToken } from '../lib/security'
 
 const userId = 'e55970b9-d47c-43c6-b39f-b82d91586865'
 const testSecret = 'test-only-account-deletion-secret-12345'
+
+let findUserExists: (id: string) => Promise<boolean> = async () => {
+  throw new Error('TypeORM account fixture is not configured')
+}
+
+Object.defineProperty(DataSource.prototype, 'initialize', {
+  configurable: true,
+  value: async function (this: DataSource) {
+    return this
+  }
+})
+Object.defineProperty(DataSource.prototype, 'getRepository', {
+  configurable: true,
+  value: function (target: unknown) {
+    assert.strictEqual(target, UserEntity)
+    return {
+      existsBy: (where: FindOptionsWhere<UserRecord>) => findUserExists(String(where.id))
+    } as unknown as Repository<UserRecord>
+  }
+})
 
 function fakeClient(exists = true) {
   const queries: string[] = []
@@ -111,6 +133,9 @@ test('all authenticated handlers report database errors through apiError', async
   process.env.APP_ORIGIN = 'http://localhost:3000'
   const pool = getPool()
   const log = t.mock.method(console, 'error', () => {})
+  findUserExists = async () => {
+    throw Object.assign(new Error('private database details'), { code: 'ENOENT' })
+  }
   Object.defineProperty(pool, 'query', {
     configurable: true,
     value: async () => { throw Object.assign(new Error('private database details'), { code: 'ENOENT' }) }
@@ -147,6 +172,9 @@ test('all authenticated handlers report database errors through apiError', async
     }
   } finally {
     Reflect.deleteProperty(pool, 'query')
+    findUserExists = async () => {
+      throw new Error('TypeORM account fixture is not configured')
+    }
     if (oldDatabaseUrl === undefined) delete process.env.DATABASE_URL
     else process.env.DATABASE_URL = oldDatabaseUrl
     if (oldJwtSecret === undefined) delete process.env.JWT_SECRET
@@ -189,6 +217,7 @@ test('commit failure leaves removed fixture files gone, rolls back and permits r
       release() {}
     }
     pool = getPool()
+    findUserExists = async (id) => id === userId && exists
     Object.defineProperty(pool, 'query', {
       configurable: true,
       value: async () => ({ rowCount: Number(exists) })
@@ -238,6 +267,9 @@ test('commit failure leaves removed fixture files gone, rolls back and permits r
     if (pool) {
       Reflect.deleteProperty(pool, 'query')
       Reflect.deleteProperty(pool, 'connect')
+    }
+    findUserExists = async () => {
+      throw new Error('TypeORM account fixture is not configured')
     }
     process.chdir(previousDirectory)
     if (oldDatabaseUrl === undefined) delete process.env.DATABASE_URL

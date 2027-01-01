@@ -30,6 +30,6 @@ export function noStore(response: NextResponse): NextResponse {
 
 export function requireSameOrigin(request: Request): void {
   if (request.headers.get('origin') !== new URL(appOrigin()).origin) {
-    throw new HttpError('Invalid request origin.', 403)
+    throw new HttpError('The request could not be completed. Refresh the page and try again.', 403)
   }
 }

@@ -4,9 +4,11 @@ import { access, mkdir, mkdtemp, readFile, readdir, rm, rmdir, symlink, writeFil
 import os from 'node:os'
 import path from 'node:path'
 import { NextRequest } from 'next/server'
+import { DataSource, type FindOptionsWhere, type Repository } from 'typeorm'
 import { DELETE, PATCH } from '../app/api/files/[id]/route'
 import { GET as originalGET } from '../app/api/files/[id]/original/route'
 import { getPool } from '../lib/db'
+import { UserEntity, type UserRecord } from '../lib/entities/user'
 import { createSessionToken } from '../lib/security'
 
 const userId = 'e55970b9-d47c-43c6-b39f-b82d91586865'
@@ -17,6 +19,23 @@ const original = 'synthetic original upload\n'
 const initialMarkdown = '# Old markdown\n'
 
 type Options = { source?: boolean, originalName?: string, sourcePath?: string }
+
+Object.defineProperty(DataSource.prototype, 'initialize', {
+  configurable: true,
+  value: async function () {
+    return this
+  }
+})
+Object.defineProperty(DataSource.prototype, 'getRepository', {
+  configurable: true,
+  value: function (target: unknown) {
+    assert.strictEqual(target, UserEntity)
+    return {
+      existsBy: async (where: FindOptionsWhere<UserRecord>) =>
+        where.id === userId || where.id === otherUserId
+    } as unknown as Repository<UserRecord>
+  }
+})
 
 async function withFixture(run: (fixture: Awaited<ReturnType<typeof createFixture>>) => Promise<void>, options: Options = {}) {
   const cwd = process.cwd()
@@ -260,7 +279,7 @@ test('PATCH rejects malformed JSON, missing or non-string markdown, and invalid 
     for (const body of ['{', '{}', json(null), json(42), json('\ud800')]) {
       const response = await PATCH(f.request('PATCH', { body }), context())
       assert.equal(response.status, 400)
-      assert.deepEqual(await response.json(), { error: 'Provide valid JSON with markdown text.' })
+      assert.deepEqual(await response.json(), { error: 'Could not save your changes. Please check the text and try again.' })
     }
     assert.equal(f.queries.some(({ sql }) => sql === 'BEGIN'), false)
     assert.equal(await readFile(f.markdown, 'utf8'), initialMarkdown)

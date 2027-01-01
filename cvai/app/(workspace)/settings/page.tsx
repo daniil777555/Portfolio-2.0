@@ -1,6 +1,7 @@
 'use client'
 
-import { Suspense, useCallback, useEffect, useState } from 'react'
+import { Suspense, useEffect, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRouter, useSearchParams } from 'next/navigation'
 import LoadingScreen from '@/components/LoadingScreen'
 import Notice from '@/components/Notice'
@@ -11,62 +12,62 @@ import GoogleDocsSettings from '@/components/settings/GoogleDocsSettings'
 import UserMaterials from '@/components/settings/UserMaterials'
 import type { SettingsState } from '@/components/types'
 import { useSession } from '@/components/useSession'
+import { fetchForUser, readJsonForUser } from '@/lib/client-request'
 
 function SettingsContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const docsResult = searchParams.get('docs')
   const { user, loading } = useSession()
-  const [settings, setSettings] = useState<SettingsState | null>(null)
+  const queryClient = useQueryClient()
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
-  const [deleting, setDeleting] = useState(false)
-  const [deleteError, setDeleteError] = useState('')
+  const [accountDeleted, setAccountDeleted] = useState(false)
   const [notice] = useState(docsResult === 'connected' ? 'Google Docs is connected.' : '')
-  const [error, setError] = useState(docsResult && docsResult !== 'connected'
-    ? 'Google Docs connection failed. Check OAuth setup and try again.'
-    : '')
+  const [docsError] = useState(docsResult === 'consent-required'
+    ? 'Google Docs consent was incomplete. Reconnect and approve document access.'
+    : docsResult && docsResult !== 'connected'
+      ? 'Google Docs connection failed. Please try again.'
+      : '')
 
-  const fetchSettings = useCallback(async () => {
-    const response = await fetch('/api/settings', { cache: 'no-store' })
-    const data = await response.json() as SettingsState & { error?: string }
-    if (!response.ok) throw new Error(data.error || 'Could not load settings.')
-    return data
-  }, [])
+  const settings = useQuery({
+    queryKey: ['settings'],
+    enabled: Boolean(user) && !accountDeleted,
+    queryFn: async ({ signal }) => {
+      const response = await fetchForUser('/api/settings', { cache: 'no-store', signal })
+      const data = await readJsonForUser(response, signal) as (SettingsState & { error?: string }) | null
+      if (!response.ok || !data || typeof data.docsConnected !== 'boolean') {
+        throw new Error(data?.error || 'Could not load settings. Please try again.')
+      }
+      return data
+    }
+  })
+  const deleteAccount = useMutation({
+    mutationFn: async () => {
+      const response = await fetchForUser('/api/account', { method: 'DELETE' })
+      if (!response.ok) {
+        const data = await readJsonForUser(response) as { error?: string } | null
+        throw new Error(data?.error || 'Could not delete your account.')
+      }
+    },
+    onSuccess: () => {
+      setAccountDeleted(true)
+    }
+  })
+
+  useEffect(() => {
+    if (!accountDeleted) return
+    queryClient.clear()
+    router.replace('/auth')
+  }, [accountDeleted, queryClient, router])
 
   useEffect(() => {
     if (docsResult) window.history.replaceState({}, '', '/settings')
   }, [docsResult])
 
-  useEffect(() => {
-    if (!user) return
-    let active = true
-    fetchSettings()
-      .then((data) => {
-        if (active) setSettings(data)
-      })
-      .catch((loadError: unknown) => {
-        if (active) setError(loadError instanceof Error ? loadError.message : 'Could not load settings.')
-      })
-    return () => { active = false }
-  }, [fetchSettings, user])
+  if (loading || !user || accountDeleted) return <LoadingScreen />
 
-  async function deleteAccount() {
-    setDeleting(true)
-    setDeleteError('')
-    try {
-      const response = await fetch('/api/account', { method: 'DELETE' })
-      if (!response.ok) {
-        const data = await response.json() as { error?: string }
-        throw new Error(data.error || 'Could not delete your account.')
-      }
-      router.replace('/auth')
-    } catch (deleteError) {
-      setDeleteError(deleteError instanceof Error ? deleteError.message : 'Could not delete your account.')
-      setDeleting(false)
-    }
-  }
-
-  if (loading || !user) return <LoadingScreen />
+  const error = settings.error instanceof Error ? settings.error.message : docsError
+  const deleteError = deleteAccount.error instanceof Error ? deleteAccount.error.message : ''
 
   return (
     <section className="settings-page">
@@ -83,12 +84,12 @@ function SettingsContent() {
       </div>
       <div className="settings-grid">
         <div className="settings-column">
-          <GoogleDocsSettings connected={Boolean(settings?.docsConnected)} />
+          <GoogleDocsSettings connected={Boolean(settings.data?.docsConnected)} />
           <div className="account-actions">
             <h2>Delete account</h2>
             <p>Permanently delete your CVai account and all its data. Your Google Docs remain in your Google account.</p>
             <button type="button" className="delete-account" onClick={() => {
-              setDeleteError('')
+              deleteAccount.reset()
               setDeleteDialogOpen(true)
             }}>
               Delete account
@@ -99,10 +100,10 @@ function SettingsContent() {
       </div>
       {deleteDialogOpen && (
         <DeleteAccountDialog
-          deleting={deleting}
+          deleting={deleteAccount.isPending}
           error={deleteError}
           onClose={() => setDeleteDialogOpen(false)}
-          onConfirm={deleteAccount}
+          onConfirm={() => deleteAccount.mutate()}
         />
       )}
       <WorkspaceFooter message="All your data and files are kept securely." />

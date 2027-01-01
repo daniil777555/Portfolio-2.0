@@ -1,20 +1,23 @@
 'use client'
 
+import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
+import {
+  createInstruction,
+  deleteMaterial,
+  fileContentQueryOptions,
+  materialsQueryOptions,
+  mergeMaterials,
+  saveMarkdown,
+  uploadMaterial
+} from '@/lib/materials'
 import type { FileRecord } from '@/components/types'
 import MarkdownPreview, { isDirty, type ContentState, type DraftState } from '@/components/settings/MarkdownPreview'
 import OriginalPreview from '@/components/settings/OriginalPreview'
 import DeleteFileDialog from '@/components/settings/DeleteFileDialog'
 import Notice from '@/components/Notice'
 import SettingsSection from '@/components/settings/SettingsSection'
-
-function readError(value: unknown): string {
-  if (value && typeof value === 'object' && 'error' in value && typeof value.error === 'string') {
-    return value.error
-  }
-  return 'Something went wrong. Please try again.'
-}
 
 function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {
   const next = { ...record }
@@ -23,7 +26,15 @@ function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T
 }
 
 export default function UserMaterials() {
-  const [files, setFiles] = useState<FileRecord[]>([])
+  const queryClient = useQueryClient()
+  const list = useInfiniteQuery(materialsQueryOptions)
+  const upload = useMutation({ mutationFn: uploadMaterial })
+  const addInstruction = useMutation({ mutationFn: createInstruction })
+  const save = useMutation({ mutationFn: saveMarkdown })
+  const remove = useMutation({ mutationFn: deleteMaterial })
+  const [addedFiles, setAddedFiles] = useState<FileRecord[]>([])
+  const [removedIds, setRemovedIds] = useState<Set<string>>(() => new Set())
+  const files = mergeMaterials(addedFiles, list.data?.pages ?? [], removedIds)
   const [selectedFile, setSelectedFile] = useState<FileRecord | null>(null)
   const [previews, setPreviews] = useState<Record<string, ContentState>>({})
   const previewRequests = useRef(new Map<string, Promise<string | null>>())
@@ -46,6 +57,11 @@ export default function UserMaterials() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [dismissedListErrorAt, setDismissedListErrorAt] = useState(0)
+  const loadedMoreRef = useRef(false)
+  const listError = list.isLoadingError && list.errorUpdatedAt !== dismissedListErrorAt
+    ? list.error.message
+    : ''
   const hasUnsaved = Object.entries(drafts).some(([id, draft]) =>
     draft.saving || (previews[id] !== undefined && isDirty(draft, previews[id])))
 
@@ -60,26 +76,11 @@ export default function UserMaterials() {
   }, [hasUnsaved])
 
   useEffect(() => {
-    let active = true
-    fetch('/api/files', { cache: 'no-store' })
-      .then(async (response) => {
-        const data = await response.json() as { files?: FileRecord[], error?: string }
-        if (!response.ok) throw new Error(readError(data))
-        if (!active) return
-        // Files added while this request was in flight stay at the front.
-        setFiles((current) => {
-          const known = new Set(current.map((file) => file.id))
-          return [
-            ...current,
-            ...(data.files || []).filter((file) => !known.has(file.id) && !deletedIds.current.has(file.id))
-          ]
-        })
-      })
-      .catch((loadError: unknown) => {
-        if (active) setError(loadError instanceof Error ? loadError.message : 'Could not load your files.')
-      })
-    return () => { active = false }
-  }, [])
+    // The Load more button is removed after the last page; do not leave focus on the document.
+    if (list.hasNextPage || !loadedMoreRef.current) return
+    loadedMoreRef.current = false
+    if (document.activeElement === document.body) listHeadingRef.current?.focus({ preventScroll: true })
+  }, [list.hasNextPage])
 
   useEffect(() => {
     // Runs after the dialog's own cleanup, once it has unmounted.
@@ -87,6 +88,22 @@ export default function UserMaterials() {
     focusListRef.current = false
     listHeadingRef.current?.focus()
   }, [deleteTarget])
+
+  function clearMessages() {
+    setError('')
+    setNotice('')
+    setDismissedListErrorAt(list.errorUpdatedAt)
+  }
+
+  function addFile(added: FileRecord) {
+    setAddedFiles((current) => [added, ...current.filter((item) => item.id !== added.id)])
+  }
+
+  function loadMore() {
+    if (list.isFetching) return
+    loadedMoreRef.current = true
+    void list.fetchNextPage({ cancelRefetch: false })
+  }
 
   // Requests started before this call can no longer update the cache or the preview.
   function invalidateRequests(id: string) {
@@ -109,12 +126,8 @@ export default function UserMaterials() {
         stale: current[id]?.stale
       }
     }))
-    const request = fetch(`/api/files/${id}`, { cache: 'no-store' })
-      .then(async (response) => {
-        const data = await response.json().catch(() => ({})) as { markdown?: unknown, error?: string }
-        if (!response.ok) throw new Error(readError(data))
-        if (typeof data.markdown !== 'string') throw new Error('The file preview was missing.')
-        const markdown = data.markdown
+    const request = queryClient.fetchQuery(fileContentQueryOptions(id))
+      .then((markdown) => {
         if (outdated()) return null
         partialIds.current.delete(id)
         setPreviews((current) => ({ ...current, [id]: { status: 'ready', markdown, partial: false } }))
@@ -146,8 +159,7 @@ export default function UserMaterials() {
   }
 
   async function startEdit(file: FileRecord) {
-    setError('')
-    setNotice('')
+    clearMessages()
     const markdown = await loadFull(file)
     if (markdown === null || deletedIds.current.has(file.id)) return
     setDrafts((current) => current[file.id]
@@ -175,17 +187,9 @@ export default function UserMaterials() {
     if (!draft || savingIds.current.has(id)) return
     savingIds.current.add(id)
     setDrafts((current) => ({ ...current, [id]: { ...draft, saving: true, error: '' } }))
-    setError('')
-    setNotice('')
+    clearMessages()
     try {
-      const response = await fetch(`/api/files/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ markdown: draft.text })
-      })
-      const data = await response.json().catch(() => ({})) as { markdown?: unknown, error?: string }
-      if (!response.ok || typeof data.markdown !== 'string') throw new Error(readError(data))
-      const markdown = data.markdown
+      const markdown = await save.mutateAsync({ id, markdown: draft.text })
       invalidateRequests(id)
       previewRequests.current.set(id, Promise.resolve(markdown))
       partialIds.current.delete(id)
@@ -202,8 +206,7 @@ export default function UserMaterials() {
 
   function askDelete(file: FileRecord) {
     if (savingIds.current.has(file.id)) return
-    setError('')
-    setNotice('')
+    clearMessages()
     setDeleteError('')
     setDeleted(false)
     setDeleteTarget(file)
@@ -236,13 +239,12 @@ export default function UserMaterials() {
     setDeleting(true)
     setDeleteError('')
     try {
-      const response = await fetch(`/api/files/${id}`, { method: 'DELETE' })
-      const data = await response.json().catch(() => ({})) as { ok?: unknown, error?: string }
-      if (!response.ok || data.ok !== true) throw new Error(readError(data))
+      await remove.mutateAsync(id)
       deletedIds.current.add(id)
       previewRequests.current.delete(id)
       partialIds.current.delete(id)
-      setFiles((current) => current.filter((item) => item.id !== id))
+      setAddedFiles((current) => current.filter((item) => item.id !== id))
+      setRemovedIds((current) => new Set(current).add(id))
       setPreviews((current) => withoutKey(current, id))
       setDrafts((current) => withoutKey(current, id))
       setSelectedFile((current) => current?.id === id ? null : current)
@@ -274,8 +276,7 @@ export default function UserMaterials() {
   }
 
   function togglePreview(file: FileRecord) {
-    setError('')
-    setNotice('')
+    clearMessages()
     if (selectedFile?.id === file.id) {
       setSelectedFile(null)
       return
@@ -288,20 +289,13 @@ export default function UserMaterials() {
     const file = input.files?.[0]
     if (!file) return
     setBusy(true)
-    setError('')
-    setNotice('')
+    clearMessages()
     try {
-      const form = new FormData()
-      form.set('file', file)
-      form.set('kind', kind)
-      const response = await fetch('/api/files', { method: 'POST', body: form })
-      const data = await response.json() as { file?: FileRecord, preview?: string, error?: string }
-      if (!response.ok || !data.file) throw new Error(readError(data))
-      const uploadedFile = data.file
-      setFiles((current) => [uploadedFile, ...current.filter((item) => item.id !== uploadedFile.id)])
-      if (uploadedFile.editable && typeof data.preview === 'string') {
+      const { file: uploadedFile, preview } = await upload.mutateAsync({ file, kind })
+      addFile(uploadedFile)
+      if (uploadedFile.editable && preview !== null) {
         // The upload preview may be truncated, so it never enters the full-content cache.
-        const markdown = data.preview
+        const markdown = preview
         partialIds.current.add(uploadedFile.id)
         setPreviews((current) => ({ ...current, [uploadedFile.id]: { status: 'ready', markdown, partial: true } }))
       }
@@ -319,25 +313,11 @@ export default function UserMaterials() {
     event.preventDefault()
     if (!instruction.trim()) return
     setBusy(true)
-    setError('')
-    setNotice('')
+    clearMessages()
     try {
-      const response = await fetch('/api/instructions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content: instruction })
-      })
-      const data = await response.json() as { id?: string, error?: string }
-      if (!response.ok || !data.id) throw new Error(readError(data))
+      const added = await addInstruction.mutateAsync(instruction)
       setInstruction('')
-      const added: FileRecord = {
-        id: data.id,
-        originalName: 'Writing instructions.md',
-        kind: 'instruction',
-        editable: true,
-        original: { mode: 'none', contentType: null, url: null }
-      }
-      setFiles((current) => [added, ...current.filter((item) => item.id !== added.id)])
+      addFile(added)
       showPreview(added)
       setNotice('Instructions saved as a Markdown file.')
     } catch (saveError) {
@@ -354,7 +334,7 @@ export default function UserMaterials() {
       description="Your reference files and instructions are kept in your private workspace."
       panel
     >
-      {error && <Notice variant="error" role="alert">{error}</Notice>}
+      {(error || listError) && <Notice variant="error" role="alert">{error || listError}</Notice>}
       {notice && <Notice variant="success" role="status">{notice}</Notice>}
 
       <label className="select-label" htmlFor="file-kind">Save this file as</label>
@@ -376,8 +356,8 @@ export default function UserMaterials() {
       </form>
 
       <div className="file-list">
-        <div className="list-heading" ref={listHeadingRef} role="heading" aria-level={3} tabIndex={-1}>SAVED FILES <span>{files.length}</span></div>
-        {files.length === 0
+        <div className="list-heading" ref={listHeadingRef} role="heading" aria-level={3} tabIndex={-1}>SAVED FILES <span>{files.length}{list.hasNextPage ? '+' : ''}</span></div>
+        {files.length === 0 && !list.hasNextPage
           ? <p className="empty-files">Your uploaded references and instructions will appear here.</p>
           : files.map((file) => {
             const expanded = selectedFile?.id === file.id
@@ -431,6 +411,20 @@ export default function UserMaterials() {
               </div>
             )
           })}
+        {list.isLoadingError && (
+          <button type="button" className="secondary-button" onClick={() => {
+            listHeadingRef.current?.focus()
+            void list.refetch()
+          }}>
+            Retry loading files
+          </button>
+        )}
+        {list.isFetchNextPageError && <Notice variant="error" role="alert">{list.error.message}</Notice>}
+        {list.hasNextPage && (
+          <button type="button" className="secondary-button" aria-disabled={list.isFetching} onClick={loadMore}>
+            {list.isFetchingNextPage ? 'Loading...' : list.isFetchNextPageError ? 'Retry loading more' : 'Load more'}
+          </button>
+        )}
       </div>
       {deleteTarget && (
         <DeleteFileDialog
@@ -581,7 +575,8 @@ export default function UserMaterials() {
           background: #f7faf6;
         }
 
-        .secondary-button:disabled {
+        .secondary-button:disabled,
+        .secondary-button[aria-disabled="true"] {
           opacity: .5;
           cursor: not-allowed;
         }

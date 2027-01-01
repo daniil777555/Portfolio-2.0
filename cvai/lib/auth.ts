@@ -1,5 +1,6 @@
 import type { NextRequest } from 'next/server'
-import { getPool } from '@/lib/db'
+import { UserEntity } from '@/lib/entities/user'
+import { getOrmDataSource } from '@/lib/orm'
 import { readSessionToken } from '@/lib/security'
 
 export const SESSION_COOKIE = 'cvai_session'
@@ -10,8 +11,9 @@ export async function userIdFromRequest(request: NextRequest): Promise<string | 
   if (!token) return null
   const userId = await readSessionToken(token)
   if (!userId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId)) return null
-  const result = await getPool().query('SELECT 1 FROM users WHERE id = $1', [userId])
-  return result.rowCount ? userId : null
+  const dataSource = await getOrmDataSource()
+  const exists = await dataSource.getRepository(UserEntity).existsBy({ id: userId })
+  return exists ? userId : null
 }
 
 export function secureCookieOptions(maxAge: number) {

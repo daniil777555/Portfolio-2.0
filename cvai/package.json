@@ -12,7 +12,11 @@
     "test:jev:live": "node --env-file=.env.local --import tsx test/jev-evaluate.ts"
   },
   "dependencies": {
+    "@expo-google-fonts/noto-sans": "^0.4.2",
     "@google/genai": "^3.12.0",
+    "@react-pdf/renderer": "^4.9.2",
+    "@tanstack/react-query": "^5.109.0",
+    "@tanstack/react-virtual": "^3.15.7",
     "google-auth-library": "^11.4.1",
     "jose": "^6.3.1",
     "next": "16.4.6",
@@ -21,15 +25,20 @@
     "react-dom": "19.3.0",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
+    "remark-parse": "^11.0.0",
+    "typeorm": "^1.1.4",
+    "unified": "^11.0.5",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@stylistic/eslint-plugin": "^6.1.1",
     "@tailwindcss/postcss": "^4.3.3",
+    "@types/mdast": "^4.0.4",
     "@types/node": "^24.0.0",
     "@types/pg": "^8.11.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "ajv": "^6.15.1",
     "eslint": "^9.0.0",
     "eslint-config-next": "16.4.6",
     "tailwindcss": "^4.3.3",

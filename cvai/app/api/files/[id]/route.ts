@@ -5,9 +5,11 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { apiError, HttpError, unauthorized } from '@/lib/api'
 import { userIdFromRequest } from '@/lib/auth'
-import { getPool, inTransaction, lockUser } from '@/lib/db'
+import { inTransaction, lockUser } from '@/lib/db'
+import { UserFileEntity } from '@/lib/entities/user-file'
 import { checkStoredDirectory, dataRoot, isEditableMaterial, ownedFilePaths, storedFilePath } from '@/lib/files'
 import { appOrigin } from '@/lib/google'
+import { getOrmDataSource } from '@/lib/orm'
 
 const idSchema = z.uuid()
 const markdownSchema = z.object({
@@ -19,7 +21,7 @@ type RouteContext = { params: Promise<{ id: string }> }
 
 function requireSameOrigin(request: NextRequest) {
   if (request.headers.get('origin') !== new URL(appOrigin()).origin) {
-    throw new HttpError('Invalid request origin.', 403)
+    throw new HttpError('The request could not be completed. Refresh the page and try again.', 403)
   }
 }
 
@@ -67,16 +69,18 @@ export async function GET(
     if (!userId) return unauthorized()
     const { id } = await context.params
     if (!idSchema.safeParse(id).success) throw new HttpError('File not found.', 404)
-    const result = await getPool().query<{ original_name: string, kind: string, markdown_path: string }>(
-      'SELECT original_name, kind, markdown_path FROM user_files WHERE id = $1 AND user_id = $2',
-      [id, userId]
-    )
-    const file = result.rows[0]
+    const dataSource = await getOrmDataSource()
+    const file = await dataSource
+      .getRepository(UserFileEntity)
+      .findOne({
+        select: { originalName: true, kind: true, markdownPath: true },
+        where: { id, userId }
+      })
     if (!file) throw new HttpError('File not found.', 404)
-    const markdown = await readFile(storedFilePath(file.markdown_path), 'utf8')
+    const markdown = await readFile(storedFilePath(file.markdownPath), 'utf8')
     return NextResponse.json({
       id,
-      originalName: file.original_name,
+      originalName: file.originalName,
       kind: file.kind,
       markdown
     })
@@ -100,10 +104,10 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     try {
       body = await request.json()
     } catch {
-      throw new HttpError('Provide valid JSON with markdown text.', 400)
+      throw new HttpError('Could not save your changes. Please check the text and try again.', 400)
     }
     const parsed = markdownSchema.safeParse(body)
-    if (!parsed.success) throw new HttpError('Provide valid JSON with markdown text.', 400)
+    if (!parsed.success) throw new HttpError('Could not save your changes. Please check the text and try again.', 400)
 
     await inTransaction(async (client) => {
       if (!await lockUser(client, userId)) throw new HttpError('Sign in to continue.', 401)

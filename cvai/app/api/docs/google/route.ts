@@ -15,6 +15,7 @@ export async function GET(request: NextRequest) {
     const url = client.generateAuthUrl({
       access_type: 'offline',
       prompt: 'consent',
+      include_granted_scopes: true,
       scope: ['https://www.googleapis.com/auth/documents'],
       state
     })

@@ -1,19 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getPool } from '@/lib/db'
 import { userIdFromRequest } from '@/lib/auth'
 import { apiError } from '@/lib/api'
+import { UserEntity } from '@/lib/entities/user'
+import { getOrmDataSource } from '@/lib/orm'
 
 export async function GET(request: NextRequest) {
   try {
     const userId = await userIdFromRequest(request)
     if (!userId) return NextResponse.json({ user: null })
-    const result = await getPool().query<{ email: string, display_name: string }>(
-      'SELECT email, display_name FROM users WHERE id = $1',
-      [userId]
-    )
-    const user = result.rows[0]
+    const dataSource = await getOrmDataSource()
+    const user = await dataSource
+      .getRepository(UserEntity)
+      .findOne({
+        select: { email: true, displayName: true },
+        where: { id: userId }
+      })
     if (!user) return NextResponse.json({ user: null })
-    return NextResponse.json({ user: { email: user.email, name: user.display_name } })
+    return NextResponse.json({ user: { email: user.email, name: user.displayName } })
   } catch (error) {
     return apiError(error, 'Session lookup')
   }

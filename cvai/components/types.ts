@@ -1,9 +1,14 @@
+import type { ExportOption } from '@/lib/assistant-response'
+
+export type { ExportOption } from '@/lib/assistant-response'
+
 export type User = { name: string, email: string }
 
 export type ChatMessage = {
   id: string
   role: 'user' | 'assistant'
   content: string
+  exportOptions?: ExportOption[]
   includeInContext: boolean
   createdAt: string
 }
@@ -29,5 +34,4 @@ export type FileRecord = {
 
 export type SettingsState = {
   docsConnected: boolean
-  jevConfigured: boolean
 }

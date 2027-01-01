@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import Brand from '@/components/Brand'
@@ -9,21 +10,25 @@ import type { User } from '@/components/types'
 
 export default function AppHeader({ user, active }: { user: User, active: 'chat' | 'settings' }) {
   const router = useRouter()
-  const [loggingOut, setLoggingOut] = useState(false)
+  const queryClient = useQueryClient()
   const [error, setError] = useState('')
   const { open, setOpen, buttonRef } = useChatDrawer()
-
-  async function logOut() {
-    setLoggingOut(true)
-    setError('')
-    try {
+  const logout = useMutation({
+    mutationFn: async () => {
       const response = await fetch('/api/auth/logout', { method: 'POST' })
       if (!response.ok) throw new Error('Sign out failed.')
+    },
+    onSuccess: () => {
+      queryClient.clear()
       router.replace('/auth')
-    } catch {
-      setError('Could not log out. Please try again.')
-      setLoggingOut(false)
     }
+  })
+
+  function logOut() {
+    setError('')
+    logout.mutate(undefined, {
+      onError: () => setError('Could not log out. Please try again.')
+    })
   }
 
   return (
@@ -40,8 +45,8 @@ export default function AppHeader({ user, active }: { user: User, active: 'chat'
       </nav>
       <div className="topbar-actions">
         <span className="user-chip"><span className="online-dot" />{user.name}</span>
-        <button className="logout-button" onClick={logOut} disabled={loggingOut}>
-          {loggingOut ? 'Logging out...' : 'Log out'}
+        <button className="logout-button" onClick={logOut} disabled={logout.isPending}>
+          {logout.isPending ? 'Logging out...' : 'Log out'}
         </button>
       </div>
       {error && <span className="header-error" role="alert">{error}</span>}

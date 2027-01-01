@@ -1,6 +1,6 @@
 'use client'
 
-import { useLayoutEffect, useRef, type FormEvent } from 'react'
+import { useLayoutEffect, useRef, type SubmitEvent } from 'react'
 
 function resizeTextarea(textarea: HTMLTextAreaElement) {
   textarea.style.height = 'auto'
@@ -11,14 +11,17 @@ export default function ChatComposer({
   value,
   onChange,
   onSubmit,
+  onHeightChange,
   disabled
 }: {
   value: string
   onChange: (value: string) => void
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void
+  onSubmit: (event: SubmitEvent<HTMLFormElement>) => void
+  onHeightChange: (height: number) => void
   disabled: boolean
 }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const formRef = useRef<HTMLFormElement>(null)
 
   useLayoutEffect(() => {
     if (textareaRef.current) resizeTextarea(textareaRef.current)
@@ -37,8 +40,21 @@ export default function ChatComposer({
     return () => observer.disconnect()
   }, [])
 
+  useLayoutEffect(() => {
+    const form = formRef.current
+    if (!form) return
+    const updateHeight = () => {
+      const bottomMargin = parseFloat(window.getComputedStyle(form).marginBottom)
+      onHeightChange(Math.ceil(form.getBoundingClientRect().height + bottomMargin))
+    }
+    updateHeight()
+    const observer = new ResizeObserver(updateHeight)
+    observer.observe(form)
+    return () => observer.disconnect()
+  }, [onHeightChange])
+
   return (
-    <form className="composer" onSubmit={onSubmit}>
+    <form className="composer" ref={formRef} onSubmit={onSubmit}>
       <label className="sr-only" htmlFor="chat-input">Your message</label>
       <textarea
         id="chat-input"
@@ -57,19 +73,25 @@ export default function ChatComposer({
         disabled={disabled}
       />
       <div className="composer-footer">
-        <span>CV-related requests only · Jev checks only your latest message · Gemini receives saved materials only after the relevance check passes · Shift + Enter for a new line</span>
+        <span>CV-related requests only · Shift + Enter for a new line</span>
         <button className="send-button" type="submit" disabled={!value.trim() || disabled} aria-label="Send message">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.6 19.4 20 12 4.6 4.6 4 10.3l9 1.7-9 1.7.6 5.7Z" /></svg>
         </button>
       </div>
       <style jsx>{`
         .composer {
-          flex: 0 0 auto;
-          margin: 0 18px 18px;
+          position: absolute;
+          z-index: 1;
+          bottom: 0;
+          left: 50%;
+          width: calc(100% - 36px);
+          max-width: 720px;
+          margin: 0 0 18px;
           padding: 13px 15px 10px;
           border: 1px solid #e2e8df;
           border-radius: 9px;
           background: white;
+          transform: translateX(-50%);
           transition: border-color .15s, box-shadow .15s;
         }
 
@@ -86,6 +108,7 @@ export default function ChatComposer({
           overflow-y: auto;
           border: 0;
           outline: 0;
+          background: white;
           color: var(--ink);
           font-size: 12px;
           line-height: 1.6;
@@ -136,7 +159,8 @@ export default function ChatComposer({
 
         @media (max-width: 650px) {
           .composer {
-            margin: 0 10px 10px;
+            width: calc(100% - 20px);
+            margin-bottom: 10px;
             padding: 11px;
           }
 

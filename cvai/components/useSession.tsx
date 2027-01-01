@@ -1,6 +1,7 @@
 'use client'
 
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { createContext, useContext, type ReactNode } from 'react'
 import type { User } from '@/components/types'
 
 type SessionState = { user: User | null, loading: boolean, error: string }
@@ -8,33 +9,21 @@ type SessionState = { user: User | null, loading: boolean, error: string }
 const SessionContext = createContext<SessionState | null>(null)
 
 function useSessionRequest(enabled: boolean) {
-  const [user, setUser] = useState<User | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  const query = useQuery({
+    queryKey: ['session'],
+    enabled,
+    queryFn: async ({ signal }) => {
+      const response = await fetch('/api/auth/session', { cache: 'no-store', signal })
+      if (!response.ok) throw new Error('Could not check your sign-in. Refresh the page to try again.')
+      return response.json() as Promise<{ user: User | null }>
+    }
+  })
 
-  useEffect(() => {
-    if (!enabled) return
-    let active = true
-    fetch('/api/auth/session', { cache: 'no-store' })
-      .then(async (response) => {
-        if (!response.ok) throw new Error('Could not check your sign-in.')
-        return response.json() as Promise<{ user: User | null }>
-      })
-      .then((data) => {
-        if (!active) return
-        setUser(data.user)
-      })
-      .catch(() => {
-        if (active) setError('Could not check your sign-in. Refresh the page to try again.')
-      })
-      .finally(() => {
-        if (active) setLoading(false)
-      })
-
-    return () => { active = false }
-  }, [enabled])
-
-  return { user, loading, error }
+  return {
+    user: query.isError ? null : query.data?.user ?? null,
+    loading: query.isPending || query.isFetching,
+    error: query.isError ? 'Could not check your sign-in. Refresh the page to try again.' : ''
+  }
 }
 
 export function SessionProvider({ children }: { children: ReactNode }) {

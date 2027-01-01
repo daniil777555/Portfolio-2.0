@@ -9,7 +9,7 @@ export async function DELETE(request: NextRequest) {
   try {
     // Fail closed on missing, opaque, or cross-origin browser requests.
     if (request.headers.get('origin') !== new URL(appOrigin()).origin) {
-      throw new HttpError('Invalid request origin.', 403)
+      throw new HttpError('The request could not be completed. Refresh the page and try again.', 403)
     }
     const userId = await userIdFromRequest(request)
     if (!userId) return unauthorized()

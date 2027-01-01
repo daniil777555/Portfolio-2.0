@@ -3,25 +3,44 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { apiError, HttpError, unauthorized } from '@/lib/api'
 import { userIdFromRequest } from '@/lib/auth'
-import { ALLOWED_EXTENSIONS, convertUpload, isEditableMaterial, materialMetadata, MAX_UPLOAD_BYTES, safeOriginalName } from '@/lib/files'
+import { cursorFromRequest, encodeCursor } from '@/lib/cursor'
 import { getPool, inTransaction, lockUser } from '@/lib/db'
+import { ALLOWED_EXTENSIONS, convertUpload, isEditableMaterial, materialMetadata, MAX_UPLOAD_BYTES, safeOriginalName } from '@/lib/files'
 import path from 'node:path'
 
 const kindSchema = z.enum(['source', 'instruction'])
+const FILE_PAGE_SIZE = 10
 
 export async function GET(request: NextRequest) {
   try {
     const userId = await userIdFromRequest(request)
     if (!userId) return unauthorized()
-    const result = await getPool().query<{ id: string, originalName: string, kind: string, createdAt: Date, source_path: string | null }>(
-      `SELECT id, original_name AS "originalName", kind, created_at AS "createdAt", source_path
-       FROM user_files WHERE user_id = $1 AND kind <> 'draft' ORDER BY created_at DESC LIMIT 100`,
-      [userId]
+    const cursor = cursorFromRequest(new URL(request.url), 'files')
+    const result = await getPool().query<{
+      id: string
+      originalName: string
+      kind: string
+      createdAt: Date
+      source_path: string | null
+      cursorAt: string
+    }>(
+      `SELECT id, original_name AS "originalName", kind, created_at AS "createdAt", source_path,
+              to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt"
+       FROM user_files
+       WHERE user_id = $1 AND kind <> 'draft'
+         AND ($2::timestamptz IS NULL OR (created_at, id) < ($2::timestamptz, $3::uuid))
+       ORDER BY created_at DESC, id DESC
+       LIMIT $4`,
+      [userId, cursor?.at ?? null, cursor?.id ?? null, FILE_PAGE_SIZE + 1]
     )
-    const files = result.rows.map(({ source_path, ...file }) => ({
-      ...file, ...materialMetadata(file.id, file.originalName, source_path)
+    const pageRows = result.rows.slice(0, FILE_PAGE_SIZE)
+    const nextCursor = result.rows.length > FILE_PAGE_SIZE
+      ? encodeCursor('files', { at: pageRows.at(-1)!.cursorAt, id: pageRows.at(-1)!.id })
+      : null
+    const files = pageRows.map(({ id, originalName, kind, createdAt, source_path }) => ({
+      id, originalName, kind, createdAt, ...materialMetadata(id, originalName, source_path)
     }))
-    return NextResponse.json({ files }, { headers: { 'Cache-Control': 'no-store' } })
+    return NextResponse.json({ files, nextCursor }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (error) {
     return apiError(error, 'File list')
   }
@@ -80,7 +99,8 @@ export async function POST(request: NextRequest) {
       }
     }
     if (!checkingAuth && error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-      return apiError(new HttpError('MarkItDown is not installed. Install it with `pip install -r requirements.txt`.', 503), 'File conversion')
+      console.error('File conversion failed (ENOENT, converter_unavailable)')
+      return apiError(new HttpError('This file cannot be converted right now. Upload it as a TXT or Markdown file, or try again later.', 503), 'File conversion')
     }
     return apiError(error, 'File upload')
   }
