@@ -10,8 +10,19 @@ const markerName = '.development-workflow';
 const indexedName = '.development-workflow-indexed';
 const ignoreRules = '/*\n!/.gitignore\n!/memories/\n/memories/*\n!/memories/shared/\n';
 
+function runtimeDirectory() {
+  const local = path.join(__dirname, '..', 'runtime');
+  if (fs.existsSync(path.join(local, '.serena-2.1.0'))) return local;
+  const shared = path.join(os.homedir(), '.supremai', 'serena', 'runtime');
+  return fs.existsSync(path.join(shared, '.serena-2.1.0')) ? shared : local;
+}
+
+function serenaExecutable() {
+  return path.join(runtimeDirectory(), 'bin', process.platform === 'win32' ? 'serena.exe' : 'serena');
+}
+
 function runtimeEnvironment(project) {
-  const runtime = path.join(__dirname, '..', 'runtime');
+  const runtime = runtimeDirectory();
   const metadata = JSON.parse(fs.readFileSync(path.join(runtime, '.serena-2.1.0'), 'utf8'));
   if (metadata.version !== '2.1.0' || typeof metadata.uv !== 'string' || !path.isAbsolute(metadata.uv) || !fs.existsSync(metadata.uv)) {
     throw new Error('The configured uv executable is unavailable; reinstall the Serena runtime');
@@ -25,7 +36,7 @@ function runtimeEnvironment(project) {
 function indexProject(root) {
   const project = fs.realpathSync(root);
   if (!fs.statSync(project).isDirectory() || project === path.parse(project).root || project === fs.realpathSync(os.homedir())) throw new Error('Choose a project directory');
-  const executable = path.join(__dirname, '..', 'runtime', 'bin', process.platform === 'win32' ? 'serena.exe' : 'serena');
+  const executable = serenaExecutable();
   const env = runtimeEnvironment(project);
   fs.accessSync(executable, fs.constants.X_OK);
   const directory = path.join(project, '.serena');
@@ -63,12 +74,14 @@ function indexProject(root) {
 
 if (require.main === module) {
   try {
-    if (process.argv.length !== 3) throw new Error('Usage: node project-index.js <project-root>');
-    indexProject(process.argv[2]);
+    if (process.argv.length > 3 || (process.argv.length === 3 && (!process.argv[2] || process.argv[2].startsWith('-')))) {
+      throw new Error('Usage: node project-index.js [project-root]');
+    }
+    indexProject(process.argv.length === 3 ? process.argv[2] : process.cwd());
   } catch (error) {
     console.error(`Indexing failed: ${error.message}`);
     process.exitCode = 1;
   }
 }
 
-module.exports = { indexProject, ignoreRules, markerName, indexedName, runtimeEnvironment };
+module.exports = { indexProject, ignoreRules, markerName, indexedName, runtimeEnvironment, serenaExecutable };

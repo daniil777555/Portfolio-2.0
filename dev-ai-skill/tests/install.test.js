@@ -40,6 +40,19 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR, 'serena'), ${JSON.string
 fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR, 'package.json'), '{"type":"commonjs"}');
 `);
     fs.chmodSync(path.join(bin, 'uv'), 0o755);
+    const fakeBetterleaks = `#!/usr/bin/env node
+const fs = require('node:fs');
+process.stdin.resume();
+process.stdin.on('end', () => fs.writeFileSync(process.env.TEST_BUNDLED_LOG, 'ran'));
+`;
+    fs.writeFileSync(path.join(bin, 'go'), `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+fs.writeFileSync(process.env.TEST_GO_LOG, JSON.stringify({ args: process.argv.slice(2), gobin: process.env.GOBIN }));
+fs.mkdirSync(process.env.GOBIN, { recursive: true });
+fs.writeFileSync(path.join(process.env.GOBIN, 'betterleaks'), ${JSON.stringify(fakeBetterleaks)}, { mode: 0o755 });
+`);
+    fs.chmodSync(path.join(bin, 'go'), 0o755);
   }
   const env = {
     ...process.env,
@@ -49,6 +62,8 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR, 'package.json'), '{"type
     CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
     CODEX_HOME: path.join(home, '.codex'),
     DEV_WORKFLOW_CHECKS: '',
+    TEST_BUNDLED_LOG: path.join(temp, 'bundled-betterleaks.log'),
+    TEST_GO_LOG: path.join(temp, 'go-install.json'),
     PATH: `${bin}${path.delimiter}${process.env.PATH || ''}`,
   };
   return { temp, home, project, env };
@@ -90,12 +105,18 @@ for (const platform of ['copilot', 'claude', 'codex']) {
           fs.mkdirSync(path.dirname(targets.hook), { recursive: true });
           fs.writeFileSync(targets.hook, JSON.stringify({ customSetting: true, hooks: { PreToolUse: [{ matcher: 'Existing', hooks: [] }] } }));
         }
-        const args = ['--platform', platform, '--scope', scope, '--approve-hooks', '--approve-mcp'];
+        const args = ['--platform', platform, '--scope', scope, '--approve-hooks', '--approve-mcp', '--approve-betterleaks'];
         if (scope === 'project') args.push('--project-root', fix.project);
         const first = run(fix, args);
         assert.equal(first.status, 0, first.stderr);
         assert.match(fs.readFileSync(targets.instruction, 'utf8'), /Existing user instructions/);
         assert.ok(fs.existsSync(path.join(targets.skill, 'SKILL.md')));
+        assert.ok(fs.existsSync(path.join(path.dirname(targets.skill), 'index', 'SKILL.md')));
+        assert.ok(fs.existsSync(path.join(targets.skill, 'runtime', 'bin', 'betterleaks')));
+        assert.equal(JSON.parse(fs.readFileSync(path.join(targets.skill, 'runtime', '.betterleaks-2.0.3'), 'utf8')).version, '2.0.3');
+        const goInstall = JSON.parse(fs.readFileSync(fix.env.TEST_GO_LOG, 'utf8'));
+        assert.deepEqual(goInstall.args, ['install', 'github.com/betterleaks/betterleaks/v2@v2.0.3']);
+        assert.equal(goInstall.gobin, path.join(targets.skill, 'runtime', 'bin'));
         assert.match(fs.readFileSync(path.join(targets.skill, 'SKILL.md'), 'utf8'), /^name: supremai$/m);
         assert.match(fs.readFileSync(targets.instruction, 'utf8'), /`supremai` skill/);
         assert.ok(fs.existsSync(path.join(targets.skill, 'hooks', 'guard.js')));
@@ -109,6 +130,15 @@ for (const platform of ['copilot', 'claude', 'codex']) {
         const stop = platform === 'copilot' ? config.hooks.agentStop[0] : config.hooks.Stop.at(-1).hooks[0];
         const input = platform === 'copilot' ? { toolName: 'bash', toolArgs: { command: 'rm -rf /' } } :
           { tool_name: 'Bash', tool_input: { command: 'rm -rf /' } };
+        assert.equal(spawnSync('git', ['init', '--quiet'], { cwd: fix.project }).status, 0);
+        fs.writeFileSync(path.join(fix.project, 'staged.txt'), 'synthetic staged content\n');
+        assert.equal(spawnSync('git', ['add', 'staged.txt'], { cwd: fix.project }).status, 0);
+        const commitInput = platform === 'copilot'
+          ? { toolName: 'bash', toolArgs: { command: 'git commit -m smoke' }, cwd: fix.project }
+          : { tool_name: 'Bash', tool_input: { command: 'git commit -m smoke' }, cwd: fix.project };
+        const scanned = launchHook(guard, commitInput, fix.project, fix.env);
+        assert.equal(scanned.status, 0, scanned.stderr);
+        assert.ok(fs.existsSync(fix.env.TEST_BUNDLED_LOG), 'the installed guard should prefer its bundled Betterleaks');
         const result = launchHook(guard, input, path.join(fix.project, 'nested'), fix.env);
         assert.equal(result.status, 0, result.stderr);
         const decision = JSON.parse(result.stdout);
@@ -165,6 +195,9 @@ test('requires hook approval and supports a non-mutating preview', () => {
     const noMcpApproval = run(fix, [...args, '--approve-hooks']);
     assert.notEqual(noMcpApproval.status, 0);
     assert.match(noMcpApproval.stderr, /approve-mcp/);
+    const noBetterleaksApproval = run(fix, [...args, '--approve-hooks', '--approve-mcp']);
+    assert.notEqual(noBetterleaksApproval.status, 0);
+    assert.match(noBetterleaksApproval.stderr, /approve-betterleaks/);
     const preview = run(fix, [...args, '--dry-run']);
     assert.equal(preview.status, 0, preview.stderr);
     assert.match(preview.stdout, /Preview/);
@@ -178,9 +211,27 @@ test('requires uv before writing installation files', { skip: process.platform =
   const fix = fixture();
   try {
     fix.env.PATH = path.dirname(process.execPath);
-    const result = run(fix, ['--platform', 'copilot', '--scope', 'project', '--project-root', fix.project, '--approve-hooks', '--approve-mcp']);
+    const result = run(fix, ['--platform', 'copilot', '--scope', 'project', '--project-root', fix.project, '--approve-hooks', '--approve-mcp', '--approve-betterleaks']);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /uv is not available/);
+    assert.equal(fs.existsSync(path.join(fix.project, '.github')), false);
+    assert.equal(fs.existsSync(path.join(fix.project, '.mcp.json')), false);
+  } finally {
+    fs.rmSync(fix.temp, { recursive: true, force: true });
+  }
+});
+
+test('requires Go before writing installation files', { skip: process.platform === 'win32' }, () => {
+  const fix = fixture();
+  try {
+    const tools = path.join(fix.temp, 'tools-without-go');
+    fs.mkdirSync(tools);
+    fs.symlinkSync(path.join(fix.temp, 'bin', 'uv'), path.join(tools, 'uv'));
+    fix.env.PATH = [tools, path.dirname(process.execPath)].join(path.delimiter);
+    const result = run(fix, ['--platform', 'copilot', '--scope', 'project', '--project-root', fix.project,
+      '--approve-hooks', '--approve-mcp', '--approve-betterleaks']);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Go is not available/);
     assert.equal(fs.existsSync(path.join(fix.project, '.github')), false);
     assert.equal(fs.existsSync(path.join(fix.project, '.mcp.json')), false);
   } finally {
@@ -191,7 +242,7 @@ test('requires uv before writing installation files', { skip: process.platform =
 test('does not overwrite an existing unmanaged Serena directory', { skip: process.platform === 'win32' }, () => {
   const fix = fixture();
   try {
-    const result = run(fix, ['--platform', 'copilot', '--scope', 'project', '--project-root', fix.project, '--approve-hooks', '--approve-mcp']);
+    const result = run(fix, ['--platform', 'copilot', '--scope', 'project', '--project-root', fix.project, '--approve-hooks', '--approve-mcp', '--approve-betterleaks']);
     assert.equal(result.status, 0, result.stderr);
     const directory = path.join(fix.project, '.serena');
     fs.mkdirSync(directory);
@@ -209,7 +260,7 @@ test('does not overwrite an existing unmanaged Serena directory', { skip: proces
 test('does not start Serena after a failed index', { skip: process.platform === 'win32' }, () => {
   const fix = fixture();
   try {
-    const result = run(fix, ['--platform', 'copilot', '--scope', 'project', '--project-root', fix.project, '--approve-hooks', '--approve-mcp']);
+    const result = run(fix, ['--platform', 'copilot', '--scope', 'project', '--project-root', fix.project, '--approve-hooks', '--approve-mcp', '--approve-betterleaks']);
     assert.equal(result.status, 0, result.stderr);
     const script = path.join(targetPaths(fix, 'copilot', 'project').skill, 'scripts', 'project-index.js');
     const options = { cwd: fix.project, env: fix.env, encoding: 'utf8' };
@@ -238,7 +289,7 @@ test('protects private project memory while allowing shared memory', { skip: pro
   const fix = fixture();
   try {
     assert.equal(spawnSync('git', ['init', '--quiet', fix.project]).status, 0);
-    const args = ['--platform', 'copilot', '--scope', 'project', '--project-root', fix.project, '--approve-hooks', '--approve-mcp'];
+    const args = ['--platform', 'copilot', '--scope', 'project', '--project-root', fix.project, '--approve-hooks', '--approve-mcp', '--approve-betterleaks'];
     const result = run(fix, args);
     assert.equal(result.status, 0, result.stderr);
     const script = path.join(targetPaths(fix, 'copilot', 'project').skill, 'scripts', 'project-index.js');
@@ -259,7 +310,7 @@ test('refuses to overwrite a conflicting MCP server', () => {
     const file = path.join(fix.project, '.mcp.json');
     const existing = '{"mcpServers":{"figma":{"type":"http","url":"https://example.invalid"}}}\n';
     fs.writeFileSync(file, existing);
-    const result = run(fix, ['--platform', 'copilot', '--scope', 'project', '--project-root', fix.project, '--approve-hooks', '--approve-mcp']);
+    const result = run(fix, ['--platform', 'copilot', '--scope', 'project', '--project-root', fix.project, '--approve-hooks', '--approve-mcp', '--approve-betterleaks']);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /Existing MCP server "figma" differs/);
     assert.equal(fs.readFileSync(file, 'utf8'), existing);
@@ -276,7 +327,7 @@ test('preserves existing Codex TOML comments and unrelated servers', { skip: pro
     fs.mkdirSync(path.dirname(config), { recursive: true });
     const old = '# Existing configuration\n[mcp_servers.other]\ncommand = "other"\n';
     fs.writeFileSync(config, old);
-    const result = run(fix, ['--platform', 'codex', '--scope', 'project', '--project-root', fix.project, '--approve-hooks', '--approve-mcp']);
+    const result = run(fix, ['--platform', 'codex', '--scope', 'project', '--project-root', fix.project, '--approve-hooks', '--approve-mcp', '--approve-betterleaks']);
     assert.equal(result.status, 0, result.stderr);
     const text = fs.readFileSync(config, 'utf8');
     assert.ok(text.startsWith(old));
@@ -292,7 +343,7 @@ for (const [platform, variable] of [['copilot', 'COPILOT_HOME'], ['claude', 'CLA
     try {
       const base = path.join(fix.temp, 'custom config');
       fix.env[variable] = base;
-      const result = run(fix, ['--platform', platform, '--scope', 'global', '--approve-hooks', '--approve-mcp']);
+      const result = run(fix, ['--platform', platform, '--scope', 'global', '--approve-hooks', '--approve-mcp', '--approve-betterleaks']);
       assert.equal(result.status, 0, result.stderr);
       const ext = platform === 'copilot' ? '.agent.md' : platform === 'codex' ? '.toml' : '.md';
       assert.ok(fs.existsSync(path.join(base, 'agents', `development-backend${ext}`)));
@@ -319,9 +370,26 @@ test('rejects a conflicting agent before creating any skill files', () => {
     const agent = path.join(targets.base, 'agents', 'development-backend.agent.md');
     fs.mkdirSync(path.dirname(agent), { recursive: true });
     fs.writeFileSync(agent, 'Existing custom agent');
-    const result = run(fix, ['--platform', 'copilot', '--scope', 'project', '--project-root', fix.project, '--approve-hooks', '--approve-mcp']);
+    const result = run(fix, ['--platform', 'copilot', '--scope', 'project', '--project-root', fix.project, '--approve-hooks', '--approve-mcp', '--approve-betterleaks']);
     assert.notEqual(result.status, 0);
     assert.equal(fs.readFileSync(agent, 'utf8'), 'Existing custom agent');
+    assert.equal(fs.existsSync(targets.skill), false);
+  } finally {
+    fs.rmSync(fix.temp, { recursive: true, force: true });
+  }
+});
+
+test('rejects an existing unrelated index skill without overwriting it', () => {
+  const fix = fixture();
+  try {
+    const targets = targetPaths(fix, 'copilot', 'project');
+    const index = path.join(path.dirname(targets.skill), 'index', 'SKILL.md');
+    fs.mkdirSync(path.dirname(index), { recursive: true });
+    fs.writeFileSync(index, 'Existing index skill');
+    const result = run(fix, ['--platform', 'copilot', '--scope', 'project', '--project-root', fix.project, '--approve-hooks', '--approve-mcp', '--approve-betterleaks']);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Existing file differs/);
+    assert.equal(fs.readFileSync(index, 'utf8'), 'Existing index skill');
     assert.equal(fs.existsSync(targets.skill), false);
   } finally {
     fs.rmSync(fix.temp, { recursive: true, force: true });
@@ -335,7 +403,7 @@ test('adds Codex instructions to the active override without changing AGENTS.md'
     const original = path.join(fix.project, 'AGENTS.md');
     fs.writeFileSync(override, 'Override instruction.\n');
     fs.writeFileSync(original, 'Original instruction.\n');
-    const result = run(fix, ['--platform', 'codex', '--scope', 'project', '--project-root', fix.project, '--approve-hooks', '--approve-mcp']);
+    const result = run(fix, ['--platform', 'codex', '--scope', 'project', '--project-root', fix.project, '--approve-hooks', '--approve-mcp', '--approve-betterleaks']);
     assert.equal(result.status, 0, result.stderr);
     assert.match(fs.readFileSync(override, 'utf8'), /development-workflow:start/);
     assert.equal(fs.readFileSync(original, 'utf8'), 'Original instruction.\n');
@@ -351,7 +419,7 @@ for (const platform of ['claude', 'codex']) {
       const targets = targetPaths(fix, platform, 'project');
       fs.mkdirSync(path.dirname(targets.hook), { recursive: true });
       fs.writeFileSync(targets.hook, '{ invalid json');
-      const result = run(fix, ['--platform', platform, '--scope', 'project', '--project-root', fix.project, '--approve-hooks', '--approve-mcp']);
+      const result = run(fix, ['--platform', platform, '--scope', 'project', '--project-root', fix.project, '--approve-hooks', '--approve-mcp', '--approve-betterleaks']);
       assert.notEqual(result.status, 0);
       assert.match(result.stderr, /not valid JSON/);
       assert.equal(fs.existsSync(targets.skill), false);
@@ -368,7 +436,7 @@ test('does not silently install hooks disabled in Claude settings', () => {
     const targets = targetPaths(fix, 'claude', 'project');
     fs.mkdirSync(path.dirname(targets.hook), { recursive: true });
     fs.writeFileSync(targets.hook, '{"disableAllHooks":true}\n');
-    const result = run(fix, ['--platform', 'claude', '--scope', 'project', '--project-root', fix.project, '--approve-hooks', '--approve-mcp']);
+    const result = run(fix, ['--platform', 'claude', '--scope', 'project', '--project-root', fix.project, '--approve-hooks', '--approve-mcp', '--approve-betterleaks']);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /hooks are disabled/);
     assert.equal(fs.existsSync(targets.skill), false);
@@ -381,7 +449,7 @@ test('refuses symlinked destination components', { skip: process.platform === 'w
   const fix = fixture();
   try {
     fs.symlinkSync(fix.home, path.join(fix.project, '.github'));
-    const result = run(fix, ['--platform', 'copilot', '--scope', 'project', '--project-root', fix.project, '--approve-hooks', '--approve-mcp']);
+    const result = run(fix, ['--platform', 'copilot', '--scope', 'project', '--project-root', fix.project, '--approve-hooks', '--approve-mcp', '--approve-betterleaks']);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /symlink/);
     assert.equal(fs.existsSync(path.join(fix.home, 'skills')), false);
@@ -396,7 +464,7 @@ test('rejects a symlinked Codex override before reading it', { skip: process.pla
     const outside = path.join(fix.home, 'instructions');
     fs.writeFileSync(outside, 'Existing instructions');
     fs.symlinkSync(outside, path.join(fix.project, 'AGENTS.override.md'));
-    const result = run(fix, ['--platform', 'codex', '--scope', 'project', '--project-root', fix.project, '--approve-hooks', '--approve-mcp']);
+    const result = run(fix, ['--platform', 'codex', '--scope', 'project', '--project-root', fix.project, '--approve-hooks', '--approve-mcp', '--approve-betterleaks']);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /symlink/);
     assert.equal(fs.readFileSync(outside, 'utf8'), 'Existing instructions');

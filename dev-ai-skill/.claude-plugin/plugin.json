@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin.json",
+  "name": "supremai",
+  "version": "1.1.1",
+  "description": "Development workflow skills, project indexing, MCP integration, hooks, and role agents.",
+  "author": {
+    "name": "SupremAI"
+  },
+  "repository": "https://github.com/daniil777555/Portfolio-2.0",
+  "license": "MIT",
+  "hooks": "./hooks/plugin-claude.json",
+  "mcpServers": "./.mcp.json"
+}

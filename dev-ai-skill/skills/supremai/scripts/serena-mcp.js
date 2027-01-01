@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { markerName, indexedName, runtimeEnvironment } = require('./project-index');
+const { markerName, indexedName, runtimeEnvironment, serenaExecutable } = require('./project-index');
 
 function findProject(scope) {
   if (scope === 'project') return path.resolve(__dirname, '../../../..');
@@ -24,7 +24,7 @@ function main(platform, scope) {
         !fs.existsSync(path.join(directory, 'project.yml'))) {
       throw new Error('Project is not initialized; run the project indexing command first');
     }
-    const executable = path.join(__dirname, '..', 'runtime', 'bin', process.platform === 'win32' ? 'serena.exe' : 'serena');
+    const executable = serenaExecutable();
     const context = { copilot: 'vscode', claude: 'claude-code', codex: 'codex' }[platform];
     if (!context) throw new Error('Unsupported client');
     const result = spawnSync(executable, [

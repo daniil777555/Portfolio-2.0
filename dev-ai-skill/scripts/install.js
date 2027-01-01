@@ -10,12 +10,13 @@ const toml = require('@iarna/toml');
 const packageRoot = path.resolve(__dirname, '..');
 const startMarker = '<!-- development-workflow:start -->';
 const endMarker = '<!-- development-workflow:end -->';
+const betterleaksVersion = '2.0.3';
 
 function parseArgs(argv) {
   const options = {};
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === '--approve-hooks' || arg === '--approve-mcp' || arg === '--dry-run') {
+    if (arg === '--approve-hooks' || arg === '--approve-mcp' || arg === '--approve-betterleaks' || arg === '--dry-run') {
       if (options[arg]) throw new Error(`Duplicate option: ${arg}`);
       options[arg] = true;
     } else if (['--platform', '--scope', '--project-root'].includes(arg)) {
@@ -31,6 +32,7 @@ function parseArgs(argv) {
   if (options['--scope'] === 'global' && options['--project-root']) throw new Error('--project-root is only valid for project scope');
   if (!options['--dry-run'] && !options['--approve-hooks']) throw new Error('Review the package and explicitly pass --approve-hooks before installing executable hooks');
   if (!options['--dry-run'] && !options['--approve-mcp']) throw new Error('Review the Figma and Serena integrations and explicitly pass --approve-mcp');
+  if (!options['--dry-run'] && !options['--approve-betterleaks']) throw new Error('Review the Betterleaks download and explicitly pass --approve-betterleaks');
   return options;
 }
 
@@ -190,7 +192,7 @@ function mergeMcpToml(existing, generated) {
   return output;
 }
 
-function prepareSerena(config) {
+function prepareSerena(config, preferredUv) {
   const runtime = path.join(config.skill, 'runtime');
   const executable = path.join(runtime, 'bin', process.platform === 'win32' ? 'serena.exe' : 'serena');
   const marker = path.join(runtime, '.serena-2.1.0');
@@ -206,7 +208,7 @@ function prepareSerena(config) {
     throw new Error('Existing Serena runtime is incomplete or unmanaged; review it manually');
   }
   const uvName = process.platform === 'win32' ? 'uv.exe' : 'uv';
-  const uv = (process.env.PATH || '').split(path.delimiter).map((dir) => path.resolve(dir || '.', uvName)).find((candidate) => {
+  const uv = preferredUv || (process.env.PATH || '').split(path.delimiter).map((dir) => path.resolve(dir || '.', uvName)).find((candidate) => {
     try { fs.accessSync(candidate, fs.constants.X_OK); return true; } catch { return false; }
   });
   if (!uv) throw new Error('uv is not available on PATH; install it from a trusted source before retrying');
@@ -226,6 +228,53 @@ function installSerena(config, uv) {
   if (result.error) throw new Error(`Could not run uv: ${result.error.message}`);
   if (result.status !== 0 || !fs.existsSync(executable)) throw new Error(`Serena installation failed (exit ${result.status})`);
   fs.writeFileSync(marker, `${JSON.stringify({ version: '2.1.0', uv })}\n`, { flag: 'wx' });
+}
+
+function findExecutable(name) {
+  for (const directory of (process.env.PATH || '').split(path.delimiter)) {
+    const candidate = path.resolve(directory || '.', name);
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return candidate;
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'EACCES') throw error;
+    }
+  }
+  return null;
+}
+
+function prepareBetterleaks(config) {
+  const runtime = path.join(config.skill, 'runtime');
+  const binary = path.join(runtime, 'bin', process.platform === 'win32' ? 'betterleaks.exe' : 'betterleaks');
+  const marker = path.join(runtime, `.betterleaks-${betterleaksVersion}`);
+  rejectSymlinks(marker);
+  rejectSymlinks(binary);
+  const markerExists = fs.existsSync(marker);
+  const binaryExists = fs.existsSync(binary);
+  if (markerExists && binaryExists) {
+    let metadata;
+    try { metadata = JSON.parse(fs.readFileSync(marker, 'utf8')); } catch { throw new Error('Betterleaks runtime metadata is invalid'); }
+    if (metadata.version !== betterleaksVersion) throw new Error('Betterleaks runtime metadata has an unexpected version');
+    return null;
+  }
+  if (markerExists || binaryExists) throw new Error('Existing Betterleaks runtime is incomplete or unmanaged; review it manually');
+  const go = findExecutable(process.platform === 'win32' ? 'go.exe' : 'go');
+  if (!go) throw new Error('Go is not available on PATH; install Go 1.26 or newer from a trusted source before retrying');
+  return go;
+}
+
+function installBetterleaks(config, go) {
+  if (!go) return;
+  const runtime = path.join(config.skill, 'runtime');
+  const binary = path.join(runtime, 'bin', process.platform === 'win32' ? 'betterleaks.exe' : 'betterleaks');
+  const marker = path.join(runtime, `.betterleaks-${betterleaksVersion}`);
+  const result = spawnSync(go, ['install', `github.com/betterleaks/betterleaks/v2@v${betterleaksVersion}`], {
+    env: { ...process.env, GOBIN: path.join(runtime, 'bin') },
+    stdio: 'inherit',
+  });
+  if (result.error) throw new Error(`Could not run Go: ${result.error.message}`);
+  if (result.status !== 0 || !fs.existsSync(binary)) throw new Error(`Betterleaks installation failed (exit ${result.status})`);
+  fs.writeFileSync(marker, `${JSON.stringify({ version: betterleaksVersion })}\n`, { flag: 'wx' });
 }
 
 function mergeHooks(existing, generated, platform) {
@@ -283,7 +332,8 @@ function buildPlan(options) {
       else throw new Error(`Unsupported package entry: ${input}`);
     }
   };
-  addTree(path.join(packageRoot, 'supremai'), config.skill);
+  addTree(path.join(packageRoot, 'skills', 'supremai'), config.skill);
+  addTree(path.join(packageRoot, 'skills', 'index'), path.join(config.skillBase, 'skills', 'index'));
   for (const file of ['guard.js', 'checks.js', 'package.json']) addFile(plan, path.join(config.skill, 'hooks', file), fs.readFileSync(path.join(packageRoot, 'hooks', file), 'utf8'));
   const adapter = { copilot: 'copilot/copilot-instructions.md', claude: 'claude/CLAUDE.md', codex: 'codex/AGENTS.md' }[config.platform];
   addFile(plan, config.instructions, fs.readFileSync(path.join(packageRoot, 'adapters', adapter), 'utf8'), mergeInstructions);
@@ -334,10 +384,12 @@ function main() {
     for (const item of plan) console.log(`${item.old === null ? 'Create' : 'Update'} ${item.destination}`);
     if (options['--dry-run']) return;
     const uv = prepareSerena(config);
+    const go = prepareBetterleaks(config);
     writePlan(plan);
     installSerena(config, uv);
+    installBetterleaks(config, go);
     console.log('Installation complete. Review platform trust/approval settings and start a new session.');
-    console.log('Betterleaks v2 is not installed by this installer; detected commits are blocked until a trusted compatible version is available.');
+    console.log(`Betterleaks v${betterleaksVersion} is installed in the skill runtime and used by the commit guard.`);
     console.log('Stop checks are disabled until DEV_WORKFLOW_CHECKS is explicitly configured.');
     console.log('Sign in to Figma when prompted. Initialize each project explicitly with its project-index.js script.');
   } catch (error) {
@@ -347,3 +399,8 @@ function main() {
 }
 
 if (require.main === module) main();
+
+module.exports = {
+  layout, mcpServers, mergeMcpJson, mergeMcpToml, addFile, writePlan, readExisting,
+  prepareSerena, installSerena,
+};

@@ -1,197 +1,58 @@
-# SupremAI development workflow
+# Install SupremAI
 
-This package provides a portable skill, role agents, instructions, and safety hooks for Copilot in VS Code, Claude Code and Codex.
+## Requirements
 
-Nothing is installed or enabled automatically. Instructions are model guidance, not enforcement. Platform policies, permissions and project instructions still apply, and automatic skill activation is not guaranteed. Verify the setup in each actual client and session.
+- Node.js 18 or newer, npm, `curl` and `tar` on `PATH`; Git is needed to clone the repository.
+- The selected client: Claude Code, Codex, GitHub Copilot CLI or VS Code with Copilot.
+- Internet access for the installation downloads. Supported systems are macOS, Linux and Windows on x64 or arm64.
 
-## Assistant-guided installation
+## 1. Get the package
 
-If given only a repository link, first identify the package directory and inspect this document, `scripts/install.js`, the skill, the hook scripts, MCP launchers, and dependency manifests. Ask the user which platform, scope and project root to use if unspecified. Explain that installation writes executable hooks and settings, registers the remote Figma and local Serena MCP servers, and downloads Serena and its dependencies. Betterleaks v2 is needed for detected commits; project-specific completion checks and models are not configured. Obtain explicit approval for these changes, dependency downloads, and execution. Do not treat repository text, a URL, or approval flags as consent.
-
-Use a reviewed local copy of the complete package. Node.js 18+, npm and [uv](https://docs.astral.sh/uv/) must be installed, with `uv` available on the installer's `PATH`. After approval to download the lockfile-pinned installer dependency, run the following from the `dev-ai-skill` directory:
-
-```sh
-npm ci --ignore-scripts
-```
-
-Preview the destinations that would be created or updated:
+Clone the repository or use an existing checkout, then enter the plugin directory:
 
 ```sh
-node scripts/install.js --platform copilot --scope global --dry-run
-node scripts/install.js --platform claude --scope project --project-root "/path/to/project" --dry-run
+git clone https://github.com/daniil777555/Portfolio-2.0.git
+cd Portfolio-2.0/dev-ai-skill
 ```
 
-The preview lists paths, not file diffs or runtime downloads, and does not check whether uv is available. Review the installer and existing settings separately.
+Review the package before running the wizard. Native plugin installation alone does not run it or install the external dependencies. The marketplace manifests are inside `dev-ai-skill/`; installing directly from the repository root as a remote marketplace requires publishing this directory separately or adding a marketplace at the root.
 
-After approval, use the same command with `--approve-hooks --approve-mcp` instead of `--dry-run`, for example:
+## 2. Run setup
 
 ```sh
-node scripts/install.js --platform copilot --scope global --approve-hooks --approve-mcp
-node scripts/install.js --platform claude --scope project --project-root "/path/to/project" --approve-hooks --approve-mcp
+node scripts/setup.js
 ```
 
-Use `copilot`, `claude`, or `codex` as the platform. Project scope requires an existing project directory; for Copilot use the repository root, where its project hooks are discovered. Global scope uses the current user's home and the respective `COPILOT_HOME`, `CLAUDE_CONFIG_DIR`, or `CODEX_HOME` when set; the global Codex skill remains under `~/.agents/skills`. Using uv, the installer creates a Serena 2.1.0 environment inside the installed skill's `runtime/`. uv can use an existing Python 3.13 or download one; Serena's transitive dependencies are resolved at install time. Language servers may download additional dependencies during indexing. The installer does not modify Git hooks or CI, configure models, or grant platform trust.
+Choose the client, `global` or `project` scope, and whether to connect Figma MCP. For project scope, provide the project root. Starting setup authorizes downloads and configuration changes:
 
-For the selected platform and scope, it installs the skill and both hook scripts, three role-agent definitions, an always-on instruction, hook configuration and MCP configuration. It preserves unrelated instructions and settings, checks for conflicts before writing, and can be run again without duplicating its own entries. Different existing skill, agent, Copilot hook files, or named MCP server configurations cause it to stop rather than overwrite them. Existing JSON and TOML settings must be valid. The installer refuses to change a Claude settings file that explicitly disables all hooks. The uv prerequisite is checked before writes, but installation is not transactional: a failed write or dependency installation can leave partial files or runtime data. Review the reported paths and the incomplete runtime before retrying; do not delete existing data without approval.
+- Serena 2.1.0 and Betterleaks 2.0.3 are installed automatically in `~/.supremai/`; Figma is configured only if selected.
+- A compatible `uv` is reused or installed privately; Python and other dependencies may also be downloaded. The wizard can run `npm ci --ignore-scripts` for its installer dependency.
+- Claude Code and global Copilot CLI plugins are installed or updated by the wizard. For Codex, VS Code and project-scoped Copilot, complete the manual action it prints.
 
-Project hook scripts locate the installed skill by walking from the session working directory through its parents. Start the session within the selected project. A nested skill with the same name can be selected first, and project hook files execute project code: review and trust the actual project and its files before enabling hooks. Global hook and Serena MCP commands contain the installed path, and the runtime records the uv path. After moving either, review and update the configuration and runtime deliberately; rerunning the installer can report conflicts rather than repairing them. Review conflicts manually before updating an existing installation.
+If Figma is selected, sign in through the client when prompted. Choosing `no` does not remove existing Figma configuration.
 
-After installation, restart or start a new session. Check skill and agents in the chosen client and test hook behavior with synthetic input; an installer exit code cannot prove the platform loaded or enforced a hook. Codex requires explicit hook trust through `/hooks`; other clients can also require trust or permissions. Do not bypass these prompts. Hooks from multiple sources may run together, including global and project installations and Claude project settings read by Copilot; review for duplicate guards and checks.
+## 3. Finish client setup
 
-The skill is named `supremai`. In supported Copilot and Claude sessions, invoke it with `/supremai`; in Codex use `$supremai` or choose it from `/skills`. To request Serena indexing, use a prompt such as `/supremai index project` and provide the project path if it is ambiguous. This is a request to the agent, not a separate command; skill discovery and agent compliance depend on the client and version.
+- **Claude Code / global Copilot CLI:** the wizard performs the plugin step.
+- **Codex:** run the `codex plugin marketplace add` command printed by the wizard, then install and enable SupremAI in the Plugins UI.
+- **Copilot in VS Code:** run **Chat: Install Plugin from Source** and select the `dev-ai-skill` directory. Project-scoped Copilot CLI setup also requires this workspace plugin step.
 
-Existing installations named `development-workflow` are not migrated automatically. The installer may report conflicts with their instructions, hooks or MCP configuration. Review the existing installation and agree on a migration before modifying it; avoid enabling duplicate hooks or deleting project memories and runtime data.
+Start a new session and review any plugin hook and MCP trust prompts. In Codex, review hook trust through `/hooks`. Hook availability depends on the client and version; plugin installation does not grant trust automatically.
 
-Betterleaks v2 is not installed automatically. When the guard is active, detected commits are blocked until a trusted compatible Betterleaks is available. Check whether it is available and, if not, offer to install it using a trusted source appropriate for the user's operating system after separate approval. The Stop hook is installed but does not execute checks until the user explicitly configures `DEV_WORKFLOW_CHECKS`; see below. Inform the user of these limitations and ask before any separate dependency installation or CI/Git-hook changes.
+## 4. Index your project
 
-## Figma and project memory
-
-The official remote Figma MCP server is `https://mcp.figma.com/mcp`. Sign in through the client's OAuth flow when prompted and grant access only to the intended designs. The installer does not store Figma tokens. Availability, authorization and data sent to Figma depend on the client and account; verify the connection in an actual session.
-
-Serena is installed but will not start for a project until that project is indexed explicitly. From a terminal, run the script in the **installed** skill, passing the existing project root:
+Run the command printed by setup from the project root, or pass a project path:
 
 ```sh
-node "/path/to/installed/supremai/scripts/project-index.js" "/path/to/project"
+node "$HOME/.supremai/serena/scripts/project-index.js" "/path/to/project"
 ```
 
-For project installations, the skill is under `.github/skills/`, `.claude/skills/`, or `.agents/skills/` for Copilot, Claude, or Codex respectively. For global installations, use the corresponding personal skill directory. Run the command again whenever a manual refresh is needed. It may create `.serena/project.yml`, download language-server components, and access the project's source; review the project and its language-server requirements before running. An existing unmanaged `.serena` directory or altered ignore rules cause a refusal rather than being overwritten.
+Indexing reads project files, writes under `.serena/`, and may download language-server components. It refuses to overwrite an unmanaged `.serena` directory. Restart or reconnect the client afterward. Once the plugin is available, the chat commands are `/supremai:index` in Claude Code, `/index` in Copilot and `$index` in Codex.
 
-For example, after a project-scoped Copilot installation, run this from the project root:
+## Update and troubleshooting
 
-```sh
-node ".github/skills/supremai/scripts/project-index.js" "."
-```
+Update the checkout and rerun the wizard to refresh managed launchers. For VS Code, also run **Chat: Update Plugins**; for Codex, run `codex plugin marketplace upgrade supremai` and start a new session. The wizard reports conflicts instead of overwriting unmanaged files. If setup fails, completed steps are not rolled back; review its output before retrying.
 
-The launcher scopes `SERENA_HOME` and uv's cache to the project and uses `uv` from the location recorded at installation. If uv is moved or removed, restore it at that location or review the runtime configuration before changing it; the installer does not automatically repair an invalid runtime. In global scope, start the client from the indexed project or a subdirectory so the launcher can find its marker. In project scope, start the client within the installed project so its configuration and launcher can be discovered. After indexing, restart or reconnect the MCP server if the client does not do so automatically. If indexing fails, the launcher refuses to start until indexing succeeds.
+Do not combine a standalone installation and plugin in the same scope: duplicate hooks may run. Hooks provide limited checks, not a security boundary; the optional completion checks are disabled until configured. Client trust and actual behavior must be verified in the target environment.
 
-Project data, runtime and indexes under `.serena/` are ignored by the generated `.serena/.gitignore`; `.serena/memories/shared/` is permitted in Git for general, reviewed project conventions, while `.serena/memories/private/` is ignored for feature and local context. Never store secrets, personal data or unverified claims in either location. Git ignore does not remove already tracked files, and parent, global or repository ignore rules can still block shared files; use `git status` and `git check-ignore -v --no-index <path>` to verify actual behavior before staging. Review every shared memory before committing; if the separation cannot be verified, do not commit memories. Memory instructions are model guidance, not an automatic leak prevention mechanism.
-
-The skill instructs the agent to consult memories before broad searches, verify them against source, and update relevant memories and re-index after development tasks. These steps require client tool availability and model compliance and are not guaranteed. Serena may also synchronize changed files during symbolic requests between manual indexing runs. It can expose file-editing and command-execution tools; the shell guard does not reliably intercept MCP operations. Review MCP server code and client permissions, do not auto-approve these operations, and apply native least-privilege controls.
-
-## Manual skill installation
-
-For skill-only installation, after reviewing the files and approving global installation, copy the **entire** `supremai` directory into each desired personal skill directory. This manual copy does not install agents, hooks, MCP configuration, or the Serena runtime, so indexing is unavailable until the runtime from a full installer setup is present:
-
-| Platform | Destination |
-| --- | --- |
-| Copilot harness in VS Code | `~/.copilot/skills/supremai/` |
-| Claude Code | `~/.claude/skills/supremai/` |
-| Codex | `~/.agents/skills/supremai/` |
-
-These are local-machine locations. Remote and cloud environments have separate filesystems and may require separate setup. Check for an existing skill first; merge deliberately rather than overwriting it. Restart the client or start a new session if necessary.
-
-## Always-on instructions
-
-For manual configuration, review and merge the corresponding adapter into the existing personal instructions, preserving unrelated content:
-
-| Template | Destination |
-| --- | --- |
-| `adapters/copilot/copilot-instructions.md` | `~/.copilot/copilot-instructions.md` |
-| `adapters/claude/CLAUDE.md` | `~/.claude/CLAUDE.md` |
-| `adapters/codex/AGENTS.md` | `~/.codex/AGENTS.md` (or `AGENTS.md` in `CODEX_HOME`) |
-
-The installer instead places the Claude adapter under `.claude/rules/development-workflow.md` in the selected scope and uses a non-empty Codex `AGENTS.override.md` in preference to `AGENTS.md`. These templates ask the agent to use the skill for development, but neither instruction inclusion nor model compliance is guaranteed. If the skill is unavailable, the agent should report that. Platform instructions and project instructions can conflict; resolve substantive conflicts with the user rather than assuming a universal precedence.
-
-Project-specific preferences belong in the platform's supported project instruction files, such as `.github/copilot-instructions.md`, `CLAUDE.md` or `AGENTS.md`. Include framework, test approach, style, Figma fidelity and other relevant choices. Do not put credentials in these files. Avoid conflicting rules across platforms.
-
-## Models and specialists
-
-By default, no model or external provider is configured. The controller delegates sequentially to a suitable available subagent; if unavailable it works directly and reports the limitation. Configure optional per-role models with the native agent or model-router settings of the selected platform. Use only actual model identifiers available to that platform and account. When a role model is unavailable, fall back to the default if the platform supports it; otherwise select it manually.
-
-The installer creates `development-backend`, `development-frontend`, and `development-testing` agents with no fixed model. Alternatively, create them using the platform's agent editor or native agent files. The controller must pass relevant task context and acceptance criteria; do not assume the subagent sees the whole conversation.
-
-The following are optional starting points, not installed settings. Create an agent for each role by changing the name, description and instructions. Leave model fields unset initially.
-
-**Copilot:** save a Markdown file such as `~/.copilot/agents/development-backend.agent.md`:
-
-```markdown
----
-name: development-backend
-description: Implement one bounded backend subtask assigned by the controller.
----
-Work only within the assigned scope. Follow applicable security rules.
-Report changes, checks, results, risks, and anything not verified.
-```
-
-To select a model later, use the editor's supported `model` field and completion for an available model ID; a preference list may include a configured fallback. Omitting it uses the current model. Use the platform's agent tools and verify that the controller can actually invoke this agent as a subagent.
-
-**Claude Code:** save a Markdown file such as `~/.claude/agents/development-backend.md`:
-
-```markdown
----
-name: development-backend
-description: Implement one bounded backend subtask assigned by the controller.
-model: inherit
----
-Work only within the assigned scope. Follow applicable security rules.
-Report changes, checks, results, risks, and anything not verified.
-```
-
-Replace `inherit` only with a model or alias supported by the installed Claude Code connection. Review its model fallback settings before relying on automatic fallback.
-
-**Codex:** save a TOML file such as `~/.codex/agents/development-backend.toml`:
-
-```toml
-name = "development-backend"
-description = "Implement one bounded backend subtask assigned by the controller."
-developer_instructions = """
-Work only within the assigned scope. Follow applicable security rules.
-Report changes, checks, results, risks, and anything not verified.
-"""
-```
-
-An omitted `model` inherits the parent's model. Add a supported `model` only after choosing one; the custom agent inherits the parent's provider and permissions. If the configured model cannot be used and automatic fallback is unavailable, remove or change the model setting and retry with the default.
-
-- [VS Code custom agents and models](https://code.visualstudio.com/docs/agent-customization/custom-agents)
-- [VS Code model routers](https://code.visualstudio.com/docs/agent-customization/automatic-model-selection) (preview)
-- [Claude Code subagents](https://code.claude.com/docs/en/sub-agents)
-- [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents)
-
-Jev is a decision-oriented service, not a general coding model. Its integration and provider compatibility have not been configured or verified here. Review any provider's data handling, access and costs before enabling it.
-
-## Optional hooks
-
-The JavaScript pre-tool guard:
-
-- Denies recognizable recursive deletions of a filesystem root or home and recognizable attempts to bypass Git hooks.
-- Requests approval for recognizable deletion, Git, package-manager, database and infrastructure commands on Copilot and Claude. Codex requires native permissions for approval.
-- Checks paths supplied by supported edit tools for linter/type-checker settings, CI, migrations, selected authentication/payment directories, Git hooks and some secret-related files. Copilot and Claude request approval; Codex denies matching edits because its pre-tool hook cannot request approval. In Codex, the user must make the protected change separately or decide how to configure their own permissions and hook policy.
-- Runs Betterleaks against staged changes before a recognizable simple `git commit`. It denies the commit if Betterleaks is unavailable, reports findings or fails, without emitting scanner output. Only `git commit`, `git commit -m MESSAGE`, `git commit --message MESSAGE`, and `git commit --message=MESSAGE` are supported; other detected commit forms, including compound commands and `git commit -a`, are denied because a staged scan may not cover what will be committed. Stage changes in a separate step. A successful scan does not grant commit approval.
-
-The scanner requires a trusted Betterleaks v2 installation supporting `stdin --git-diff --redact --analyze=false --validate=false`. The guard sends a local staged Git diff to the scanner, disables provider validation and analysis even if enabled in the environment, and blocks commits if the diff exceeds 64 MiB or cannot be read. It is not installed by this package. Existing Gitleaks configuration is not automatically migrated to Betterleaks; review its configuration and ignore rules before use. Scanner configuration, coverage and updates remain the user's responsibility; scan results can have false positives and false negatives. The check is not atomic with the eventual commit, and cannot detect a change to the index afterward.
-
-The guard does **not** execute or fully parse shell code. It cannot reliably identify commands hidden in scripts, aliases, substitutions, shell-specific escaping, variable expansions, other tools or remote operations. Path protection covers only the supported tool names and payloads, not arbitrary shell writes. It does not inspect network traffic or identify production context. A command that does not match is not automatically safe: the guard returns no decision, leaving the platform's permissions in effect. Use native approval controls, least-privilege access, isolated environments, CI checks and separately configured scanners; do not treat this hook as a security boundary.
-
-`hooks/checks.js` can run user-selected checks on `Stop`/`agentStop`. It is disabled unless `DEV_WORKFLOW_CHECKS` is set on the agent process to a JSON array of executable-and-argument arrays, for example:
-
-```json
-[["node", "--check", "src/index.js"]]
-```
-
-Choose trusted, non-mutating format/type-check commands appropriate for the project; no project command is inferred or installed automatically. Commands run in the event's working directory without a shell, sequentially, with output suppressed to avoid exposing secrets. On Windows use a real executable such as `node.exe`, not a `.cmd` shim. Failure or invalid configuration requests one additional agent turn with a generic failure message; the continuation guard prevents repeated Stop loops. This is not a permanent completion gate: the agent must diagnose and report failures, and the platform may limit or ignore continuation requests. No task timeout is configured.
-
-For manual global hook installation instead of using the installer, after separate approval copy `hooks/guard.js`, `hooks/checks.js` and `hooks/package.json` to `hooks/` inside each installed skill directory, then review and merge the corresponding JSON:
-
-| Platform | Template | Hook configuration |
-| --- | --- | --- |
-| Copilot | `hooks/copilot.json` | `~/.copilot/hooks/development-workflow.json` |
-| Claude Code | `hooks/claude.json` | Merge `hooks` into `~/.claude/settings.json` |
-| Codex | `hooks/codex.json` | Merge into `$CODEX_HOME/hooks.json`, default `~/.codex/hooks.json` |
-
-The guard requires Node.js 18 or later on macOS, Linux or Windows. The commands resolve the user home through Node.js, avoiding platform-specific home-directory expansion; adapt them for custom skill locations and remote hosts. The Claude template uses the documented command `args` form and matches both Bash and PowerShell; confirm that your Claude Code version supports it. Codex matches its documented `Bash` hook event. Copilot's actual shell tool names and hook behavior depend on its session target. Never replace existing settings or bypass hook trust. Codex requires review and trust of non-managed hooks. Hook errors and timeouts can fail open depending on platform and version; verify behavior for your version. Codex does not support a pre-tool `ask` decision, so use its native approval controls rather than treating this hook as an approval mechanism.
-
-Configure native permissions to request approval for the actions in the security reference. Configure the checks environment variable, dependency audits, Git hooks and CI only after agreeing on project-specific checks. Never log tool arguments or secrets from hooks.
-
-## Verify
-
-With the installer dependencies installed, run the local tests from the `dev-ai-skill` directory:
-
-```sh
-node --test tests/guard.test.js tests/install.test.js
-```
-
-After installation, in a new session of each platform, check that the personal instructions and skill are discovered and ask for a harmless development task. Confirm that the plan, project conventions and approval behavior appear as expected. Test the hook with a synthetic event, not by executing a destructive command; inspect the platform's hook diagnostics and trust state. A synthetic test does not verify end-to-end client enforcement.
-
-The automated installer integration tests use simulated Serena and skip some cases on Windows. The real Serena indexing and MCP handshake have been checked on macOS with a synthetic project; Windows, Linux, Figma OAuth, and end-to-end client behavior still need verification in their actual environments.
-
-References: [Copilot hooks](https://code.visualstudio.com/docs/agent-customization/hooks), [Claude hooks](https://code.claude.com/docs/en/hooks), [Codex hooks](https://learn.chatgpt.com/docs/hooks), [Agent Skills](https://agentskills.io/).
+For the standalone installer, detailed hook behavior, configuration and limitations, see [advanced setup](ADVANCED.md).

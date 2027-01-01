@@ -122,7 +122,14 @@ function scanStaged(cwd) {
     return `Could not read the staged Git diff (${reason}). Review the Git error before committing.`;
   }
   if (diff.status !== 0) return `Could not read the staged Git diff (exit ${diff.status}). Review the Git error before committing.`;
-  const result = spawnSync('betterleaks', ['stdin', '--git-diff', '--redact', '--analyze=false', '--validate=false'], {
+  const scannerName = process.platform === 'win32' ? 'betterleaks.exe' : 'betterleaks';
+  const bundledScanners = [
+    path.join(__dirname, '..', 'runtime', 'bin', scannerName),
+    path.join(__dirname, '..', 'skills', 'supremai', 'runtime', 'bin', scannerName),
+    path.join(os.homedir(), '.supremai', 'bin', scannerName),
+  ];
+  const scanner = bundledScanners.find((candidate) => fs.existsSync(candidate)) || 'betterleaks';
+  const result = spawnSync(scanner, ['stdin', '--git-diff', '--redact', '--analyze=false', '--validate=false'], {
     cwd,
     input: diff.stdout,
     stdio: ['pipe', 'ignore', 'ignore'],

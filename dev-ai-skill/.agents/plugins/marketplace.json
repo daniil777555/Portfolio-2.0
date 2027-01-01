@@ -1,0 +1,21 @@
+{
+  "name": "supremai",
+  "plugins": [
+    {
+      "name": "supremai",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer tools",
+      "interface": {
+        "displayName": "SupremAI",
+        "description": "Development workflow skills, project indexing, MCP integration, hooks, and role agents."
+      }
+    }
+  ]
+}
