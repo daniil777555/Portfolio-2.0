@@ -1,7 +1,0 @@
-{
-  "private": true,
-  "type": "commonjs",
-  "dependencies": {
-    "@iarna/toml": "2.2.5"
-  }
-}

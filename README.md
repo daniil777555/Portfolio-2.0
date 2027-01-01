@@ -56,8 +56,8 @@ but needs further refinement.
 
 ## SupremAI
 
-[`dev-ai-skill/`](./dev-ai-skill/) contains SupremAI, a portable AI-assisted
-development workflow for GitHub Copilot, Claude Code, and Codex. It coordinates
-development and testing work with specialized agents, safety hooks, Figma MCP,
-and project-scoped Serena memory and indexing. See its
-[README](./dev-ai-skill/README.md) for installation and usage.
+SupremAI is a portable AI-assisted development workflow for GitHub Copilot,
+Claude Code, and Codex. It coordinates development and testing work with
+specialized agents, safety hooks, Figma MCP, and project-scoped Serena memory
+and indexing. It now lives in its own repository:
+[supremai-plugin](https://github.com/daniil777555/supremai-plugin).
